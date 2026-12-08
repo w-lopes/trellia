@@ -114,8 +114,9 @@ async function loadProjects() {
   }
   if (state.currentProjectId !== null &&
       !state.projects.some((p) => p.id === state.currentProjectId)) {
-    state.currentProjectId = null;
-    selectProject(null);
+    // project no longer exists (e.g. deleted or stale hash): fall back to the first one
+    state.currentProjectId = state.projects.length > 0 ? state.projects[0].id : null;
+    selectProject(state.currentProjectId);
   }
 }
 
@@ -770,6 +771,12 @@ if (route.projectId !== null && !Number.isNaN(route.projectId)) {
 }
 loadProjects()
   .then(() => {
+    // ensure the restored (or fallen-back) project is actually selected:
+    // loadProjects only calls selectProject for null/invalid ids, so without
+    // this the board stays empty after a refresh with #p/<id> in the hash
+    if (state.currentProjectId !== null) {
+      selectProject(state.currentProjectId);
+    }
     if (route.ticketId !== null && !Number.isNaN(route.ticketId)) {
       return openDetail(route.ticketId);
     }
