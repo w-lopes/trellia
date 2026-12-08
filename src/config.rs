@@ -40,6 +40,17 @@ impl Default for HarnessConfig {
                 args: vec!["run".to_string(), "{prompt}".to_string()],
             },
         );
+        defs.insert(
+            "claude".to_string(),
+            HarnessDef {
+                command: "claude".to_string(),
+                args: vec![
+                    "-p".to_string(),
+                    "{prompt}".to_string(),
+                    "--dangerously-skip-permissions".to_string(),
+                ],
+            },
+        );
         HarnessConfig {
             default: "qwen".to_string(),
             timeout_secs: 1800,

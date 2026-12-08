@@ -9,7 +9,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 
 - **Projetos**: Registre projetos com nome, caminho no filesystem e branch base opcional (para onde as tarefas são mescladas)
 - **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
-- **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code ou opencode) para programar a tarefa
+- **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code, opencode ou claude code) para programar a tarefa
 - **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
 - **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
 - **Autoplay**: Um worker em segundo plano pergunta a um LLM qual o próximo ticket To Do e o executa automaticamente, respeitando o limite de tarefas simultâneas (pode ser restrito a um projeto)
@@ -22,7 +22,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 
 - Rust 1.80+ (MSRV do axum 0.8)
 - SQLite (bundled via rusqlite)
-- Um agente de codificação configurado (qwen ou opencode)
+- Um agente de codificação configurado (qwen, opencode ou claude)
 - Um endpoint LLM OpenAI-compatible (llama.cpp, Ollama, etc.)
 
 ## Instalação
@@ -66,6 +66,10 @@ args = ["-p", "{prompt}", "--yolo"]
 command = "opencode"
 args = ["run", "{prompt}"]
 
+[harness.defs.claude]
+command = "claude"
+args = ["-p", "{prompt}", "--dangerously-skip-permissions"]
+
 [llm]
 base_url = "http://localhost:11434/v1"
 api_key = ""
@@ -82,6 +86,14 @@ max_retries = 3
 ### Harnesses
 
 Configure agentes de codificação em `[harness.defs]`. O placeholder `{prompt}` será substituído pelo prompt da tarefa.
+
+As definições padrão incluem `qwen`, `opencode` e `claude` (Claude Code no modo headless: `claude -p "{prompt}"`; use `--dangerously-skip-permissions` para execução autônoma sem confirmações). Instalações antigas podem adicionar o adapter do Claude Code ao `config.toml`:
+
+```toml
+[harness.defs.claude]
+command = "claude"
+args = ["-p", "{prompt}", "--dangerously-skip-permissions"]
+```
 
 ### LLM
 
