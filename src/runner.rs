@@ -80,14 +80,15 @@ pub fn set_status(
             |r| r.get(0),
         )
         .map_err(|e| anyhow!("ticket {ticket_id} não encontrado: {e}"))?;
+    let ts = now();
     conn.execute(
-        "UPDATE tickets SET status = ?1, updated_at = ?2 WHERE id = ?3",
-        params![to, now(), ticket_id],
+        "UPDATE tickets SET status = ?1, updated_at = ?2, status_changed_at = ?2 WHERE id = ?3",
+        params![to, ts, ticket_id],
     )?;
     conn.execute(
         "INSERT INTO events (ticket_id, from_status, to_status, kind, detail, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![ticket_id, from, to, kind, detail, now()],
+        params![ticket_id, from, to, kind, detail, ts],
     )?;
     Ok(from)
 }

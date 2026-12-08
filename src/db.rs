@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     branch TEXT NOT NULL DEFAULT '',
     worktree_path TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    status_changed_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -102,6 +103,26 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !cols.iter().any(|c| c == "status_changed_at") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN status_changed_at TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        // backfill: quando o ticket entrou na coluna atual, derivado da
+        // última transição de status na timeline (eventos com from != to);
+        // sem transição registrada, usa updated_at como aproximação
+        conn.execute(
+            "UPDATE tickets SET status_changed_at = COALESCE(
+                 (SELECT e.created_at FROM events e
+                   WHERE e.ticket_id = tickets.id
+                     AND e.to_status = tickets.status
+                     AND e.from_status <> e.to_status
+                   ORDER BY e.id DESC LIMIT 1),
+                 tickets.updated_at)
+             WHERE status_changed_at = ''",
+            [],
+        )?;
+    }
     let pcols: Vec<String> = {
         let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
@@ -132,7 +153,7 @@ pub fn reconcile(db: &Db) -> Result<usize> {
     };
     for (ticket_id, from) in &stuck {
         conn.execute(
-            "UPDATE tickets SET status = 'todo', updated_at = ?1 WHERE id = ?2",
+            "UPDATE tickets SET status = 'todo', updated_at = ?1, status_changed_at = ?1 WHERE id = ?2",
             rusqlite::params![now, ticket_id],
         )?;
         conn.execute(

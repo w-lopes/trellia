@@ -246,6 +246,8 @@ pub struct Ticket {
     branch: String,
     created_at: String,
     updated_at: String,
+    /// When the ticket entered its current column (status).
+    status_changed_at: String,
     running: bool,
     pending_question: bool,
     durations: serde_json::Map<String, serde_json::Value>,
@@ -269,7 +271,7 @@ const VALID_STATUSES: &[&str] = &["todo", "doing", "validating", "done", "failed
 fn ticket_to_json(conn: &rusqlite::Connection, state: &AppState, id: i64) -> Result<Ticket> {
     let t = conn.query_row(
         "SELECT id, project_id, title, description, status, attempts, last_feedback,
-                branch, created_at, updated_at
+                branch, created_at, updated_at, status_changed_at
          FROM tickets WHERE id = ?1",
         params![id],
         |r| {
@@ -284,6 +286,7 @@ fn ticket_to_json(conn: &rusqlite::Connection, state: &AppState, id: i64) -> Res
                 branch: r.get(7)?,
                 created_at: r.get(8)?,
                 updated_at: r.get(9)?,
+                status_changed_at: r.get(10)?,
                 running: false,
                 pending_question: false,
                 durations: serde_json::Map::new(),
@@ -374,8 +377,8 @@ pub async fn create_ticket(
             return Err(ApiError::badreq("projeto não encontrado"));
         }
         conn.execute(
-            "INSERT INTO tickets (project_id, title, description, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'todo', ?4, ?4)",
+            "INSERT INTO tickets (project_id, title, description, status, created_at, updated_at, status_changed_at)
+             VALUES (?1, ?2, ?3, 'todo', ?4, ?4, ?4)",
             params![input.project_id, input.title.trim(), input.description, runner::now()],
         )
         .map_err(ApiError::from)?;
