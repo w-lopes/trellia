@@ -6,6 +6,9 @@ After=network.target
 Type=simple
 User=wlopes
 Group=wlopes
+# systemd starts with a minimal PATH; the harnesses (qwen, opencode) live in
+# the user's home bin directories
+Environment=PATH=/home/wlopes/.local/bin:/home/wlopes/.local/node/bin:/home/wlopes/.opencode/bin:/home/wlopes/.cargo/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/mnt/wsl/PHYSICALDRIVE1p1/Projects/Trellia/target/release/trellia
 Restart=always
 RestartSec=3
