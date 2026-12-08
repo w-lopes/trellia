@@ -15,9 +15,10 @@
     <ul id="project-list"></ul>
     <div class="sidebar-actions">
       <button id="btn-add-project" class="btn btn-ghost">+ Projeto</button>
-      <button id="btn-autoplay" class="btn btn-ghost" title="O LLM escolhe e executa as tarefas To Do automaticamente, uma por vez">▶▶ Autoplay</button>
+      <button id="btn-autoplay" class="btn btn-ghost" title="O LLM escolhe e executa as tarefas To Do automaticamente, respeitando o limite de tarefas simultâneas">▶▶ Autoplay</button>
       <button id="btn-autoplay-stop" class="btn btn-danger-ghost" hidden title="Interrompe a tarefa atual (volta para To Do) e desativa o autoplay">⏹ Parar autoplay</button>
       <div id="autoplay-status" class="autoplay-status" hidden></div>
+      <button id="btn-worktrees" class="btn btn-ghost" title="Ver e remover os worktrees criados pelas tarefas">🌳 Worktrees</button>
       <button id="btn-settings" class="btn btn-ghost">⚙ Configurações</button>
     </div>
   </aside>
@@ -147,6 +148,12 @@
               <input type="number" name="harness_timeout" min="10" required>
             </label>
           </div>
+          <div class="form-row">
+            <label>Máx. tarefas simultâneas
+              <input type="number" name="max_concurrent_tasks" min="1" required>
+            </label>
+            <span class="muted">quantas tarefas o runner executa ao mesmo tempo</span>
+          </div>
         </fieldset>
         <fieldset>
           <legend>LLM (OpenAI-compatible / llama.cpp)</legend>
@@ -180,6 +187,17 @@
           <button type="submit" class="btn btn-primary">Salvar</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: worktrees -->
+  <div class="modal-backdrop" id="modal-worktrees" hidden>
+    <div class="modal modal-wide">
+      <h2>Worktrees ativos</h2>
+      <div id="worktree-list" class="worktree-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Fechar</button>
+      </div>
     </div>
   </div>
 

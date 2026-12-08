@@ -70,10 +70,17 @@ impl Default for LlmConfig {
     }
 }
 
+fn default_max_concurrent_tasks() -> usize {
+    1
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
     pub port: u16,
+    /// Maximum number of tickets the runner keeps executing at the same time.
+    #[serde(default = "default_max_concurrent_tasks")]
+    pub max_concurrent_tasks: usize,
     pub harness: HarnessConfig,
     pub llm: LlmConfig,
 }
@@ -82,6 +89,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             port: 9728,
+            max_concurrent_tasks: 1,
             harness: HarnessConfig::default(),
             llm: LlmConfig::default(),
         }
@@ -110,6 +118,12 @@ pub fn db_path() -> PathBuf {
     config_dir().join("trellia.db")
 }
 
+/// Root directory for the per-ticket git worktrees, kept under the user's
+/// home directory so concurrent tasks get isolated checkouts.
+pub fn worktree_root() -> PathBuf {
+    config_dir().join("worktrees")
+}
+
 pub fn load() -> Result<Config> {
     let path = config_path();
     if !path.exists() {
@@ -135,6 +149,9 @@ pub fn save(cfg: &Config) -> Result<()> {
 pub fn validate(cfg: &Config) -> Result<()> {
     if cfg.port == 0 {
         anyhow::bail!("port deve ser > 0");
+    }
+    if cfg.max_concurrent_tasks == 0 {
+        anyhow::bail!("max_concurrent_tasks deve ser >= 1");
     }
     if cfg.harness.timeout_secs == 0 {
         anyhow::bail!("harness.timeout_secs deve ser > 0");

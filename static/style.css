@@ -266,6 +266,57 @@ body { display: flex; overflow: hidden; }
   text-overflow: ellipsis;
 }
 
+/* ---------- worktrees popup ---------- */
+.worktree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.worktree-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.worktree-item:hover { border-color: var(--accent-dim); }
+.worktree-info { flex: 1; min-width: 0; }
+.worktree-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+.worktree-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.worktree-path {
+  font-size: 11px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worktree-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.worktree-project { font-size: 11px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge-todo { color: var(--muted); }
+.badge-doing { color: var(--blue); border-color: #1e3a5f; }
+.badge-validating { color: var(--yellow); border-color: #4a3a1a; }
+.badge-done { color: var(--green); border-color: #1a3a2a; }
+.badge-failed { color: var(--red); border-color: #4a2530; }
+
 /* ---------- autoplay ---------- */
 .btn.autoplay-on {
   border-color: var(--accent);

@@ -10,6 +10,8 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 - **Projetos**: Registre projetos com nome e caminho no filesystem
 - **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
 - **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code ou opencode) para programar a tarefa
+- **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
+- **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
 - **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
 - **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo 3 tentativas)
 - **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
@@ -41,6 +43,7 @@ O servidor estará disponível em `http://localhost:9728`.
 Os dados são armazenados em `~/.config/trellia/`:
 - `config.toml`: Configuração do servidor
 - `trellia.db`: Banco de dados SQLite
+- `worktrees/`: Worktrees git criados para as tarefas (`ticket-{id}`)
 
 ## Configuração
 
@@ -48,6 +51,7 @@ A configuração é salva em `~/.config/trellia/config.toml`:
 
 ```toml
 port = 9728
+max_concurrent_tasks = 1
 
 [harness]
 default = "qwen"
@@ -68,6 +72,11 @@ model = ""
 validate_model = ""
 max_retries = 3
 ```
+
+### Configuração geral
+
+- `port`: Porta do servidor HTTP
+- `max_concurrent_tasks`: Número máximo de tarefas executadas simultaneamente pelo runner e pelo autoplay (padrão: 1, mínimo: 1)
 
 ### Harnesses
 
@@ -126,7 +135,23 @@ sudo systemctl start trellia
 - `DELETE /api/tickets/{id}` - Deletar ticket
 - `GET /api/tickets/{id}/detail` - Detalhes com timeline e runs
 - `POST /api/tickets/{id}/move` - Mover ticket (dispara agente se mover para "doing")
-- `POST /api/tickets/{id}/play` - Executar ticket (mesmo que mover para "doing")
+- `POST /api/tickets/{id}/play` - Executar ticket (mesmo que mover para "doing"; respeita `max_concurrent_tasks`)
+- `POST /api/tickets/{id}/cancel` - Interromper a execução (o ticket volta para To Do; o worktree é preservado)
+
+### Worktrees
+
+- `GET /api/worktrees` - Listar os worktrees criados para tickets, com status do card
+- `DELETE /api/tickets/{id}/worktree` - Remover o worktree da tarefa (a branch de trabalho é mantida; falha se a tarefa estiver em execução)
+
+O worktree também é removido automaticamente quando a validação passa (ticket finalizado em Done) e quando o ticket é excluído. Projetos sem repositório git não criam worktrees.
+
+### Autoplay
+
+- `GET /api/autoplay` - Status do autoplay (inclui `running_tickets`)
+- `POST /api/autoplay/start` - Iniciar autoplay (opcional: `{ "project_id": N }` para restringir a um projeto)
+- `POST /api/autoplay/pause` - Pausar (interrompe as tarefas em execução)
+- `POST /api/autoplay/resume` - Retomar
+- `POST /api/autoplay/stop` - Parar (interrompe as tarefas em execução, que voltam para To Do)
 
 ### Configuração
 

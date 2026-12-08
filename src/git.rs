@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -13,17 +14,13 @@ pub struct GitContext {
     pub base_branch: String,
 }
 
-/// State of the per-ticket branch created for a cycle.
+/// State of the per-ticket git worktree created for a cycle. Each task gets
+/// its own checkout under the Trellia worktree root, so the project's main
+/// working copy is never touched and several tasks can run concurrently.
 pub struct TicketBranch {
     pub branch: String,
-    /// Branch that was checked out before Trellia touched the repo;
-    /// the cycle restores it at the end.
-    pub original_branch: String,
-    /// Set once the branch was merged into the base branch.
-    pub merged: bool,
-    /// Set when prepare() stashed uncommitted changes; the cycle re-applies
-    /// them when it finishes.
-    pub stashed: bool,
+    /// Dedicated checkout of the task branch (empty for non-git projects).
+    pub worktree_path: String,
 }
 
 struct GitOut {
@@ -190,19 +187,6 @@ fn slugify(title: &str) -> String {
         .to_string()
 }
 
-async fn current_branch(ctx: &GitContext) -> Result<String> {
-    let o = ctx.run(&["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    if !o.success {
-        anyhow::bail!("não foi possível identificar a branch atual: {}", o.stderr.trim());
-    }
-    Ok(o.stdout.trim().to_string())
-}
-
-async fn is_dirty_tracked(ctx: &GitContext) -> Result<bool> {
-    let o = ctx.run(&["status", "--porcelain", "--untracked-files=no"]).await?;
-    Ok(!o.stdout.trim().is_empty())
-}
-
 async fn branch_exists(ctx: &GitContext, branch: &str) -> Result<bool> {
     let o = ctx
         .run(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
@@ -210,11 +194,20 @@ async fn branch_exists(ctx: &GitContext, branch: &str) -> Result<bool> {
     Ok(o.success)
 }
 
-/// Create (or reuse) the task branch for this ticket.
+/// Path of the worktree for a ticket, under `~/.config/trellia/worktrees/`.
+pub fn worktree_path(ticket_id: i64) -> String {
+    crate::config::worktree_root()
+        .join(format!("ticket-{ticket_id}"))
+        .to_string_lossy()
+        .to_string()
+}
+
+/// Create (or reuse) the worktree for this ticket, on top of the task branch.
 ///
-/// Uncommitted tracked changes would leak into the branch and can conflict
-/// with the agent's work, so they are stashed automatically (tagged with
-/// `trellia-auto:{id}:`) and re-applied when the cycle finishes.
+/// The task branch starts from the base branch; when it already exists (a
+/// cancelled or resumed ticket) the existing branch is reused, preserving the
+/// work committed on it. A worktree left over from a previous cycle of the
+/// same ticket is reused when it already has the task branch checked out.
 pub async fn prepare(
     ctx: &GitContext,
     ticket_id: i64,
@@ -223,128 +216,49 @@ pub async fn prepare(
     if !ctx.is_repo {
         return Ok(None);
     }
-    let mut stashed = false;
-    if is_dirty_tracked(ctx).await? {
-        let marker = stash_marker(ticket_id);
-        let msg = format!("{marker} alterações pendentes antes da tarefa");
-        let o = ctx.run(&["stash", "push", "-m", &msg]).await?;
-        if !o.success {
-            anyhow::bail!("git stash falhou: {}", o.stderr.trim());
-        }
-        stashed = true;
-    }
-    let original_branch = current_branch(ctx).await?;
-    let mut tb = prepare_branch(ctx, ticket_id, title, &original_branch).await?;
-    tb.stashed = stashed;
-    Ok(Some(tb))
-}
-
-/// Message tag that identifies stashes created automatically for a ticket.
-fn stash_marker(ticket_id: i64) -> String {
-    format!("trellia-auto:{ticket_id}:")
-}
-
-/// Locate the stash entry created automatically for this ticket, if any.
-async fn stash_ref(ctx: &GitContext, ticket_id: i64) -> Result<Option<String>> {
-    let o = ctx.run(&["stash", "list", "--format=%gd %s"]).await?;
-    if !o.success {
-        anyhow::bail!("git stash list falhou: {}", o.stderr.trim());
-    }
-    let marker = stash_marker(ticket_id);
-    for line in o.stdout.lines() {
-        if let Some((gd, msg)) = line.split_once(' ') {
-            if msg.contains(&marker) {
-                return Ok(Some(gd.to_string()));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Re-apply the changes stashed by prepare() once the cycle is over.
-///
-/// A conflict never leaves the repo dirty: the agent's work is already
-/// committed at this point, so the working tree is reset and the stash entry
-/// is kept for manual recovery (`git stash apply <ref>`).
-async fn restore_stashed(
-    ctx: &GitContext,
-    tb: &mut TicketBranch,
-    ticket_id: i64,
-    notes: &mut Vec<String>,
-) {
-    if !tb.stashed {
-        return;
-    }
-    tb.stashed = false;
-    let refname = match stash_ref(ctx, ticket_id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return,
-        Err(e) => {
-            notes.push(format!("não foi possível localizar o stash automático: {e}"));
-            return;
-        }
-    };
-    match ctx.run(&["stash", "apply", &refname]).await {
-        Ok(a) if a.success => {
-            let _ = ctx.run(&["stash", "drop", &refname]).await;
-            notes.push("alterações pendentes restauradas do stash".into());
-        }
-        Ok(_) => {
-            let _ = ctx.run(&["reset", "--hard", "HEAD"]).await;
-            notes.push(format!(
-                "suas alterações pendentes conflitaram ao restaurar e continuam salvas no \
-                 stash ({refname}); recupere com: git stash apply {refname}"
-            ));
-        }
-        Err(e) => notes.push(format!("git stash apply falhou: {e}")),
-    }
-}
-
-async fn prepare_branch(
-    ctx: &GitContext,
-    ticket_id: i64,
-    title: &str,
-    original_branch: &str,
-) -> Result<TicketBranch> {
-    // start the task branch from the base branch
-    if original_branch != ctx.base_branch {
-        let o = ctx.run(&["checkout", &ctx.base_branch]).await?;
-        if !o.success {
-            anyhow::bail!(
-                "git checkout {} falhou: {}",
-                ctx.base_branch,
-                o.stderr.trim()
-            );
-        }
-    }
     let branch = branch_name(ticket_id, title);
-    if branch_exists(ctx, &branch).await? {
-        let o = ctx.run(&["checkout", &branch]).await?;
-        if !o.success {
-            anyhow::bail!("git checkout {branch} falhou: {}", o.stderr.trim());
+    let path = worktree_path(ticket_id);
+
+    if Path::new(&path).exists() {
+        // reuse the checkout when it already has the task branch
+        let o = run(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+        if o.success && o.stdout.trim() == branch {
+            return Ok(Some(TicketBranch {
+                branch,
+                worktree_path: path,
+            }));
         }
-    } else {
-        let o = ctx.run(&["checkout", "-b", &branch]).await?;
-        if !o.success {
-            anyhow::bail!("git checkout -b {branch} falhou: {}", o.stderr.trim());
-        }
+        anyhow::bail!(
+            "worktree já existe em {path} com outra branch; remova-o manualmente e tente de novo"
+        );
     }
-    Ok(TicketBranch {
+
+    // a registration pointing at a directory deleted by hand blocks `worktree add`
+    let _ = ctx.run(&["worktree", "prune"]).await;
+
+    let o = if branch_exists(ctx, &branch).await? {
+        ctx.run(&["worktree", "add", &path, &branch]).await?
+    } else {
+        ctx.run(&["worktree", "add", "-b", &branch, &path, &ctx.base_branch])
+            .await?
+    };
+    if !o.success {
+        anyhow::bail!("git worktree add falhou: {}", first_line(&o.stderr));
+    }
+    Ok(Some(TicketBranch {
         branch,
-        original_branch: original_branch.to_string(),
-        merged: false,
-        stashed: false,
-    })
+        worktree_path: path,
+    }))
 }
 
-/// Commit every change on the current branch. Returns true if a commit was
+/// Commit every change under `path`. Returns true if a commit was
 /// created (false when there was nothing to commit).
-pub async fn commit_all(ctx: &GitContext, message: &str) -> Result<bool> {
-    let o = ctx.run(&["add", "-A"]).await?;
+pub async fn commit_all(path: &str, message: &str) -> Result<bool> {
+    let o = run(path, &["add", "-A"]).await?;
     if !o.success {
         anyhow::bail!("git add falhou: {}", o.stderr.trim());
     }
-    let o = ctx.run(&["commit", "-m", message]).await?;
+    let o = run(path, &["commit", "-m", message]).await?;
     if o.success {
         return Ok(true);
     }
@@ -356,14 +270,13 @@ pub async fn commit_all(ctx: &GitContext, message: &str) -> Result<bool> {
     anyhow::bail!("git commit falhou: {}", o.stderr.trim());
 }
 
-/// Push the current branch to origin when a remote exists. Returns notes.
-pub async fn push_current(ctx: &GitContext) -> Result<Vec<String>> {
+/// Push a branch to origin when a remote exists. Returns notes.
+pub async fn push_branch(ctx: &GitContext, branch: &str) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     if !ctx.has_origin {
         return Ok(notes);
     }
-    let branch = current_branch(ctx).await.unwrap_or_default();
-    let o = ctx.run(&["push", "-u", "origin", &branch]).await?;
+    let o = ctx.run(&["push", "-u", "origin", branch]).await?;
     if o.success {
         notes.push(format!("push: origin/{branch}"));
     } else {
@@ -379,16 +292,26 @@ fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// Merges into the base branch happen in the project's main working copy,
+/// which can only host one merge at a time; this lock serializes them so
+/// concurrent tickets don't race on it.
+fn merge_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Merge the ticket branch into the base branch after validation passed.
-/// Commits anything pending on the branch, pushes the branch when there is
-/// an origin, merges, pushes the base branch, then restores the original
-/// checkout.
+/// Commits anything pending in the worktree, pushes the task branch, checks
+/// out the base branch in the main working copy and merges there (serialized
+/// by a process-wide lock), pushes the base branch, restores the original
+/// branch and removes the worktree (the ticket is finalized).
 ///
 /// Returns notes for the event timeline. A merge conflict is reported as an
-/// error (the merge is aborted); other failures are reported as notes.
+/// error (the merge is aborted and the worktree is kept for recovery); other
+/// failures are reported as notes.
 pub async fn merge_to_base(
     ctx: &GitContext,
-    tb: &mut TicketBranch,
+    tb: &TicketBranch,
     ticket_id: i64,
     title: &str,
 ) -> Result<Vec<String>> {
@@ -397,28 +320,39 @@ pub async fn merge_to_base(
         return Ok(notes);
     }
 
-    // commit anything the agent left uncommitted on the branch
-    match commit_all(ctx, &format!("trellia: tarefa {ticket_id} — {title}")).await {
+    // commit anything the agent left uncommitted in the worktree
+    match commit_all(&tb.worktree_path, &format!("trellia: tarefa {ticket_id} — {title}")).await {
         Ok(true) => notes.push("commit final criado na branch da tarefa".into()),
         Ok(false) => {}
         Err(e) => notes.push(format!("commit final falhou: {e}")),
     }
 
     // push the task branch so the work is backed up remotely
-    notes.extend(push_current(ctx).await.unwrap_or_else(|e| vec![format!("{e}")]));
+    notes.extend(push_branch(ctx, &tb.branch).await.unwrap_or_else(|e| vec![format!("{e}")]));
 
-    // merge into the base branch
+    // merge into the base branch in the main working copy
+    let _guard = merge_lock().lock().await;
+
+    // remember where the main working copy was so it can be put back
+    let original_branch = ctx
+        .run(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .await?
+        .stdout
+        .trim()
+        .to_string();
+    let restore = !original_branch.is_empty()
+        && original_branch != "HEAD"
+        && original_branch != ctx.base_branch;
+
     let o = ctx.run(&["checkout", &ctx.base_branch]).await?;
     if !o.success {
-        notes.push(format!(
+        anyhow::bail!(
             "git checkout {} falhou: {}",
             ctx.base_branch,
             first_line(&o.stderr)
-        ));
-        finish_restore(ctx, tb, &mut notes).await.ok();
-        restore_stashed(ctx, tb, ticket_id, &mut notes).await;
-        return Ok(notes);
+        );
     }
+
     let o = ctx
         .run(&[
             "merge",
@@ -431,22 +365,10 @@ pub async fn merge_to_base(
     if !o.success {
         let detail = first_line(&o.stderr);
         let _ = ctx.run(&["merge", "--abort"]).await;
-        // put the repo back where it was before reporting the conflict
-        finish_restore(ctx, tb, &mut notes).await.ok();
-        let before = notes.len();
-        restore_stashed(ctx, tb, ticket_id, &mut notes).await;
-        // the caller only keeps the error message on failure, so fold the
-        // stash notes into it
-        let extra = notes[before..].join("; ");
-        anyhow::bail!(
-            "conflito de merge em {}: {detail}{}",
-            ctx.base_branch,
-            if extra.is_empty() {
-                String::new()
-            } else {
-                format!("; {extra}")
-            }
-        );
+        if restore {
+            let _ = ctx.run(&["checkout", &original_branch]).await;
+        }
+        anyhow::bail!("conflito de merge em {}: {detail}", ctx.base_branch);
     }
     notes.push(format!("merge em {} ok", ctx.base_branch));
 
@@ -463,17 +385,25 @@ pub async fn merge_to_base(
         }
     }
 
-    tb.merged = true;
-    finish_restore(ctx, tb, &mut notes).await.ok();
-    restore_stashed(ctx, tb, ticket_id, &mut notes).await;
+    // put the main working copy back on the branch the user had checked out
+    if restore {
+        let _ = ctx.run(&["checkout", &original_branch]).await;
+    }
+
+    // the ticket is finalized: remove the worktree
+    notes.extend(
+        remove_worktree(&ctx.path, &tb.worktree_path)
+            .await
+            .unwrap_or_else(|e| vec![format!("{e}")]),
+    );
     Ok(notes)
 }
 
-/// After a cancelled or failed cycle: commit any pending work on the task
-/// branch (so it can be resumed later) and go back to the original branch.
+/// After a cancelled or failed cycle: commit any pending work in the
+/// worktree (so the task can be resumed later). The worktree is kept.
 pub async fn restore(
     ctx: &GitContext,
-    tb: &mut TicketBranch,
+    tb: &TicketBranch,
     ticket_id: i64,
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
@@ -481,7 +411,7 @@ pub async fn restore(
         return Ok(notes);
     }
     match commit_all(
-        ctx,
+        &tb.worktree_path,
         &format!("wip(trellia): tarefa {ticket_id} interrompida"),
     )
     .await
@@ -490,27 +420,27 @@ pub async fn restore(
         Ok(false) => {}
         Err(e) => notes.push(format!("commit wip falhou: {e}")),
     }
-    finish_restore(ctx, tb, &mut notes).await.ok();
-    restore_stashed(ctx, tb, ticket_id, &mut notes).await;
     Ok(notes)
 }
 
-/// Checkout the original branch after the cycle ends.
-async fn finish_restore(
-    ctx: &GitContext,
-    tb: &TicketBranch,
-    notes: &mut Vec<String>,
-) -> Result<()> {
-    let now = current_branch(ctx).await.unwrap_or_default();
-    if now != tb.original_branch && now != "HEAD" {
-        let o = ctx.run(&["checkout", &tb.original_branch]).await;
-        match o {
-            Ok(c) if c.success => {}
-            _ => notes.push(format!(
-                "não foi possível voltar para {}: checkout manual pode ser necessário",
-                tb.original_branch
-            )),
-        }
+/// Remove a worktree from the repository. Used when a ticket is finalized
+/// (done) or deleted. The task branch itself is preserved.
+pub async fn remove_worktree(repo_path: &str, worktree: &str) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    if !Path::new(worktree).exists() {
+        // directory already gone: only clean the registration
+        let _ = run(repo_path, &["worktree", "prune"]).await;
+        return Ok(notes);
     }
-    Ok(())
+    let o = run(repo_path, &["worktree", "remove", "--force", worktree]).await?;
+    if o.success {
+        notes.push(format!("worktree removido: {worktree}"));
+    } else {
+        let _ = run(repo_path, &["worktree", "prune"]).await;
+        notes.push(format!(
+            "git worktree remove falhou: {}",
+            first_line(&o.stderr)
+        ));
+    }
+    Ok(notes)
 }
