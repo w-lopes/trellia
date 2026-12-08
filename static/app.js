@@ -62,6 +62,14 @@ function fmtTime(iso) {
   });
 }
 
+/** Data + hora (sem segundos), para o badge do card. */
+function fmtDateTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString("pt-BR", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+  });
+}
+
 function openModal(id) { $(id).hidden = false; syncRoute(); }
 function closeModal(id) {
   $(id).hidden = true;
@@ -201,6 +209,12 @@ function renderCard(t) {
   if (t.status === "doing" || t.status === "validating") {
     const workSecs = (t.durations.doing || 0) + (t.durations.validating || 0);
     badges.push(`<span class="badge badge-time" title="tempo em Doing + Validating">⏱ ${fmtDuration(workSecs)}</span>`);
+  }
+  const sinceIso = t.status_changed_at || t.updated_at;
+  if (sinceIso) {
+    badges.push(
+      `<span class="badge badge-datetime" title="entrou na coluna atual em ${fmtTime(sinceIso)}">📅 ${fmtDateTime(sinceIso)}</span>`,
+    );
   }
   if (t.branch) {
     badges.push(`<span class="badge badge-branch" title="${escapeHtml(t.branch)}">⎇ ${escapeHtml(t.branch)}</span>`);

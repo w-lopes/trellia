@@ -232,6 +232,7 @@ body { display: flex; overflow: hidden; }
 }
 .badge-attempts { color: var(--yellow); border-color: #4a3a1a; }
 .badge-time { color: var(--accent-2); }
+.badge-datetime { color: var(--muted); }
 .badge-running { color: var(--blue); border-color: #1e3a5f; animation: pulse 1.5s infinite; }
 
 @keyframes pulse {

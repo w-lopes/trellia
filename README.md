@@ -9,6 +9,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 
 - **Projetos**: Registre projetos com nome, caminho no filesystem e branch base opcional (para onde as tarefas são mescladas)
 - **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
+- **Datetime no card**: Cada card mostra a data e hora em que entrou na coluna atual (`dd/mm hh:mm`); bancos antigos são migrados automaticamente com backfill a partir da timeline
 - **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code, opencode ou claude code) para programar a tarefa
 - **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
 - **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
