@@ -15,7 +15,6 @@ pub struct HarnessDef {
 #[serde(default)]
 pub struct HarnessConfig {
     pub default: String,
-    pub timeout_secs: u64,
     pub defs: HashMap<String, HarnessDef>,
 }
 
@@ -53,7 +52,6 @@ impl Default for HarnessConfig {
         );
         HarnessConfig {
             default: "qwen".to_string(),
-            timeout_secs: 1800,
             defs,
         }
     }
@@ -163,9 +161,6 @@ pub fn validate(cfg: &Config) -> Result<()> {
     }
     if cfg.max_concurrent_tasks == 0 {
         anyhow::bail!("max_concurrent_tasks deve ser >= 1");
-    }
-    if cfg.harness.timeout_secs == 0 {
-        anyhow::bail!("harness.timeout_secs deve ser > 0");
     }
     if cfg.harness.defs.is_empty() {
         anyhow::bail!("nenhum harness definido");

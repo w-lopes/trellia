@@ -678,7 +678,6 @@ function fillSettingsForm(cfg) {
     .map((k) => `<option value="${k}">${k}</option>`)
     .join("");
   harnessSelect.value = cfg.harness.default;
-  form.elements.harness_timeout.value = cfg.harness.timeout_secs;
   form.elements.max_concurrent_tasks.value = cfg.max_concurrent_tasks;
   form.elements.llm_base_url.value = cfg.llm.base_url;
   form.elements.llm_api_key.value = cfg.llm.api_key;
@@ -721,7 +720,6 @@ $("#form-settings").addEventListener("submit", async (ev) => {
     max_concurrent_tasks: parseInt(form.elements.max_concurrent_tasks.value, 10),
     harness: {
       default: form.elements.harness_default.value,
-      timeout_secs: parseInt(form.elements.harness_timeout.value, 10),
       defs: state.config ? state.config.harness.defs : {},
     },
     llm: {
