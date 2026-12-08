@@ -2,6 +2,9 @@
 
 Kanban board que despacha agentes de codificação (qwen code / opencode) com loop automático de validação.
 
+<img width="1917" height="941" alt="image" src="https://github.com/user-attachments/assets/de34b4dd-3a9d-45cb-8d7a-131dc9ac0bf3" />
+
+
 ## Funcionalidades
 
 - **Projetos**: Registre projetos com nome e caminho no filesystem
