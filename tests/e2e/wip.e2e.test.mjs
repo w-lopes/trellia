@@ -91,6 +91,19 @@ async function apiOk(method, url, body = null) {
   return b;
 }
 
+/**
+ * O cancel é assíncrono: o child é morto, mas a tarefa só sai do conjunto de
+ * execução quando o ciclo termina. Espera aqui para não esbarrar no limite de
+ * concorrência global em testes subsequentes.
+ */
+async function cancelAndWait(ticketId) {
+  await apiOk("POST", `/api/tickets/${ticketId}/cancel`);
+  await waitFor(
+    async () => (await apiOk("GET", `/api/tickets/${ticketId}`)).running === false,
+    { label: `tarefa ${ticketId} sair da execução` },
+  );
+}
+
 function trackWindow(dom) {
   const win = dom.window;
   const ctx = { closed: false, inflight: new Set(), timers: new Set() };
@@ -158,15 +171,17 @@ before(async () => {
     path.join(cfgDir, "config.toml"),
     [
       `port = ${PORT}`,
-      // 2 tarefas simultâneas: o bloqueio do play vem do WIP, não da concorrência
-      "max_concurrent_tasks = 2",
+      // folga de concorrência: o bloqueio do play vem do WIP, não da concorrência
+      "max_concurrent_tasks = 3",
       "",
       "[harness]",
       'default = "slow"',
       "",
       '[harness.defs.slow]',
-      'command = "/bin/sh"',
-      'args = ["-c", "sleep 300"]',
+      // sem shell no meio: o kill do runner mata o processo diretamente
+      // (com "sh -c", o sleep neto sobreviveria e seguraria os pipes abertos)
+      'command = "/bin/sleep"',
+      'args = ["300"]',
       "",
       "[llm]",
       'base_url = "http://127.0.0.1:9/v1"',
@@ -293,7 +308,7 @@ test("play bloqueia com 400 quando Doing está no limite; move para doing també
 
   // encerra as execuções para o teste não deixar processos pendurados
   for (const t of [t1, u1, u2]) {
-    await apiOk("POST", `/api/tickets/${t.id}/cancel`);
+    await cancelAndWait(t.id);
   }
 });
 
@@ -320,7 +335,7 @@ test("PUT sem wip_limit mantém o valor atual; com wip_limit libera o play", asy
   );
   const played = await apiOk("POST", `/api/tickets/${t2.id}/play`);
   assert.equal(played.status, "doing");
-  await apiOk("POST", `/api/tickets/${t2.id}/cancel`);
+  await cancelAndWait(t2.id);
 });
 
 test("coluna Doing mostra a contagem n/limite no frontend", async () => {
@@ -338,6 +353,6 @@ test("coluna Doing mostra a contagem n/limite no frontend", async () => {
     const countEl = doc.querySelector('[data-count="doing"]');
     assert.ok(!countEl.classList.contains("wip-full"));
   } finally {
-    await apiOk("POST", `/api/tickets/${todo.id}/cancel`);
+    await cancelAndWait(todo.id);
   }
 });
