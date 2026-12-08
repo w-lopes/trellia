@@ -888,6 +888,13 @@ pub async fn autoplay_stop(State(state): State<AppState>) -> Json<runner::Autopl
 
 // ---------- config ----------
 
+/// The UI language, so the frontend can pick its translation bundle without
+/// fetching the whole (sensitive) config.
+pub async fn get_locale(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let locale = state.config.lock().unwrap().locale.clone();
+    Json(json!({ "locale": locale.to_ascii_lowercase() }))
+}
+
 pub async fn get_config(State(state): State<AppState>) -> ApiResult<Json<Config>> {
     let cfg = state.config.lock().unwrap().clone();
     Ok(Json(cfg))

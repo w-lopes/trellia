@@ -20,6 +20,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 - **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
 - **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo de `max_retries` tentativas, padrão: 3)
 - **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
+- **i18n**: Interface em inglês (en-us, padrão) ou português brasileiro (pt-br), configurável pelo `config.toml` ou pela tela de Configurações
 - **Configuração**: Configure harnesses, modelo LLM, endpoint OpenAI-compatible, e muito mais
 
 ## Requisitos
@@ -56,6 +57,7 @@ A configuração é salva em `~/.config/trellia/config.toml`:
 
 ```toml
 port = 9728
+locale = "en-us"
 max_concurrent_tasks = 1
 
 [harness]
@@ -84,6 +86,7 @@ max_retries = 3
 ### Configuração geral
 
 - `port`: Porta do servidor HTTP
+- `locale`: Idioma da interface (padrão: `en-us`); suportados: `en-us`, `pt-br`. Também pode ser alterado na tela de Configurações do app
 - `max_concurrent_tasks`: Número máximo de tarefas executadas simultaneamente pelo runner e pelo autoplay (padrão: 1, mínimo: 1)
 
 ### Harnesses
@@ -173,6 +176,7 @@ O worktree também é removido automaticamente quando a validação passa (ticke
 
 - `GET /api/config` - Obter configuração
 - `PUT /api/config` - Atualizar configuração
+- `GET /api/locale` - Idioma ativo da interface (`{ "locale": "en-us" }`)
 - `GET /api/models` - Listar modelos disponíveis no endpoint LLM
 - `GET /api/fs/browse` - Listar subdiretórios de um caminho (usado pelo seletor de caminho dos projetos; padrão: home do usuário)
 

@@ -83,6 +83,13 @@ fn default_max_concurrent_tasks() -> usize {
     1
 }
 
+fn default_locale() -> String {
+    "en-us".to_string()
+}
+
+/// UI languages shipped with the app.
+pub const SUPPORTED_LOCALES: &[&str] = &["en-us", "pt-br"];
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -90,6 +97,9 @@ pub struct Config {
     /// Maximum number of tickets the runner keeps executing at the same time.
     #[serde(default = "default_max_concurrent_tasks")]
     pub max_concurrent_tasks: usize,
+    /// Interface language for the web UI ("en-us" or "pt-br").
+    #[serde(default = "default_locale")]
+    pub locale: String,
     pub harness: HarnessConfig,
     pub llm: LlmConfig,
 }
@@ -99,6 +109,7 @@ impl Default for Config {
         Config {
             port: 9728,
             max_concurrent_tasks: 1,
+            locale: default_locale(),
             harness: HarnessConfig::default(),
             llm: LlmConfig::default(),
         }
@@ -161,6 +172,16 @@ pub fn validate(cfg: &Config) -> Result<()> {
     }
     if cfg.max_concurrent_tasks == 0 {
         anyhow::bail!("max_concurrent_tasks deve ser >= 1");
+    }
+    if !SUPPORTED_LOCALES
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(&cfg.locale))
+    {
+        anyhow::bail!(
+            "locale '{}' inválido; use um de: {}",
+            cfg.locale,
+            SUPPORTED_LOCALES.join(", ")
+        );
     }
     if cfg.harness.defs.is_empty() {
         anyhow::bail!("nenhum harness definido");

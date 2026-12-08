@@ -96,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/autoplay/resume", post(api::autoplay_resume))
         .route("/api/autoplay/stop", post(api::autoplay_stop))
         .route("/api/config", get(api::get_config).put(api::update_config))
+        .route("/api/locale", get(api::get_locale))
         .route("/api/models", get(api::list_models))
         .route("/api/fs/browse", get(api::fs_browse))
         .fallback(static_handler)

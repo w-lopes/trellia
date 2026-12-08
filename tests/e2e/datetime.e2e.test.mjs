@@ -6,7 +6,7 @@
 //   - move para outra coluna atualiza status_changed_at (e updated_at junto)
 //   - move para a MESMA coluna não altera o valor
 //   - o card no frontend (jsdom) mostra o badge 📅 com data/hora no formato
-//     dd/mm/yyyy hh:mm (locale pt-BR)
+//     do locale ativo (config dos testes não define locale, padrão en-us)
 //   - backfill: banco criado antes da coluna existir tem status_changed_at
 //     derivado da última transição real na timeline (fallback: updated_at)
 //
@@ -273,7 +273,7 @@ test("move atualiza status_changed_at; move para a mesma coluna não altera", as
   assert.equal(noBoard.status_changed_at, movido.status_changed_at);
 });
 
-test("card mostra badge 📅 com data/hora (dd/mm/yyyy hh:mm)", async () => {
+test("card mostra badge 📅 com data/hora no locale ativo (en-US por padrão)", async () => {
   const t = await apiOk("POST", "/api/tickets", {
     project_id: projeto.id,
     title: "datetime-badge",
@@ -291,14 +291,15 @@ test("card mostra badge 📅 com data/hora (dd/mm/yyyy hh:mm)", async () => {
   assert.ok(badge.textContent.includes("📅"), "badge sem o emoji 📅");
 
   // formato esperado: mesmo locale/opções do fmtDateTime no app.js
-  const esperado = new Date(t.status_changed_at).toLocaleString("pt-BR", {
+  // (locale padrão en-us → Intl "en-US")
+  const esperado = new Date(t.status_changed_at).toLocaleString("en-US", {
     day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
   });
   const texto = badge.textContent.replace("📅", "").trim();
   assert.equal(texto, esperado);
 
   // title descritivo com a data completa (com segundos)
-  assert.match(badge.getAttribute("title"), /entrou na coluna atual em/);
+  assert.match(badge.getAttribute("title"), /entered the current column at/);
 });
 
 test("backfill: banco antigo deriva status_changed_at da última transição", async () => {

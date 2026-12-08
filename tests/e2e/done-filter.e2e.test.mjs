@@ -5,7 +5,8 @@
 // diretório temporário, porta própria) e cobre:
 //   - Done/Failed ordenados por data de entrada na coluna (mais recentes primeiro)
 //   - tickets com mais de 14 dias na coluna ficam ocultos por padrão
-//   - botão "mostrar todos (N)" revela os antigos; "ocultar antigos" esconde de novo
+//   - botão "show all (N)" revela os antigos; "hide old" esconde de novo
+//     (textos em inglês: config dos testes não define locale, padrão en-us)
 //   - contador da coluna reflete apenas os cards visíveis
 //   - colunas não terminais (To Do) não são filtradas nem ganham o botão
 //
@@ -297,11 +298,11 @@ test("Done oculta tickets com mais de 14 dias e ordena por data de entrada (DESC
   // contador reflete só os visíveis
   assert.equal(columnCount(doc, "done"), "3");
 
-  // botão "mostrar todos (1)" visível, com a quantidade de ocultos
+  // botão "show all (1)" visível, com a quantidade de ocultos
   const toggle = columnToggle(doc, "done");
   assert.ok(toggle, "botão [data-toggle=done] ausente");
   assert.equal(toggle.hidden, false);
-  assert.match(toggle.textContent, /mostrar todos \(1\)/);
+  assert.match(toggle.textContent, /show all \(1\)/);
 
   // To Do não tem botão de toggle e continua exibindo o ticket antigo
   assert.equal(columnToggle(doc, "todo"), null);
@@ -321,19 +322,19 @@ test("botão 'mostrar todos' revela os tickets antigos de Done e 'ocultar antigo
   assert.deepEqual(columnTitles(doc, "done"), ["done-recem"]);
 
   const toggle = columnToggle(doc, "done");
-  assert.match(toggle.textContent, /mostrar todos \(1\)/);
+  assert.match(toggle.textContent, /show all \(1\)/);
 
   // revela os antigos: ordenação DESC mantém o recente primeiro
   toggle.click();
   assert.deepEqual(columnTitles(doc, "done"), ["done-recem", antiga.title]);
   assert.equal(columnCount(doc, "done"), "2");
-  assert.equal(toggle.textContent, "ocultar antigos");
+  assert.equal(toggle.textContent, "hide old");
 
   // esconde de novo
   toggle.click();
   assert.deepEqual(columnTitles(doc, "done"), ["done-recem"]);
   assert.equal(columnCount(doc, "done"), "1");
-  assert.match(toggle.textContent, /mostrar todos \(1\)/);
+  assert.match(toggle.textContent, /show all \(1\)/);
 });
 
 test("Failed se comporta como Done: ordenação DESC, filtro de 14 dias e 'mostrar todos'", async () => {
@@ -356,12 +357,12 @@ test("Failed se comporta como Done: ordenação DESC, filtro de 14 dias e 'mostr
   const toggle = columnToggle(doc, "failed");
   assert.ok(toggle, "botão [data-toggle=failed] ausente");
   assert.equal(toggle.hidden, false);
-  assert.match(toggle.textContent, /mostrar todos \(1\)/);
+  assert.match(toggle.textContent, /show all \(1\)/);
 
   toggle.click();
   assert.deepEqual(columnTitles(doc, "failed"), ["failed-agora", "failed-10d", antiga.title]);
   assert.equal(columnCount(doc, "failed"), "3");
-  assert.equal(toggle.textContent, "ocultar antigos");
+  assert.equal(toggle.textContent, "hide old");
 
   // o toggle de Failed não afeta a coluna Done (que também tem um ticket de 30 dias,
   // então o botão dela aparece normalmente, independente do estado de Failed)
