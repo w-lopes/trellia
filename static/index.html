@@ -211,6 +211,25 @@
     </div>
   </div>
 
+  <!-- Modal: human gate (pergunta do agente ao usuário) -->
+  <div class="modal-backdrop" id="modal-question" hidden>
+    <div class="modal">
+      <h2>❓ A tarefa precisa da sua decisão</h2>
+      <div id="question-ticket" class="muted"></div>
+      <div id="question-text" class="question-text"></div>
+      <div id="question-options" class="question-options"></div>
+      <label>Resposta livre
+        <textarea id="question-answer" rows="3" placeholder="Ou escreva sua resposta…"></textarea>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="question-later">Responder depois</button>
+        <button type="button" class="btn btn-primary" id="question-submit">Responder</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="question-banner" class="question-banner" hidden></button>
+
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

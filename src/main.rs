@@ -56,9 +56,15 @@ async fn main() -> anyhow::Result<()> {
         db,
         config: Arc::new(Mutex::new(cfg.clone())),
         running: Arc::new(Mutex::new(HashMap::new())),
+        waiters: Arc::new(Mutex::new(HashMap::new())),
         autoplay: Arc::new(Mutex::new(runner::AutoplayState::default())),
         http: reqwest::Client::new(),
     };
+    match db::reconcile(&state.db) {
+        Ok(0) => {}
+        Ok(n) => println!("[trellia] reconciliação: {n} tarefa(s) devolvida(s) para To Do"),
+        Err(e) => eprintln!("[trellia] aviso: falha na reconciliação inicial: {e:#}"),
+    }
     runner::spawn_autoplay_worker(state.clone());
 
     let app = Router::new()
@@ -77,6 +83,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/tickets/{id}/move", post(api::move_ticket))
         .route("/api/tickets/{id}/play", post(api::play_ticket))
         .route("/api/tickets/{id}/cancel", post(api::cancel_ticket))
+        .route("/api/questions/pending", get(api::list_pending_questions))
+        .route(
+            "/api/questions/{id}/answer",
+            post(api::answer_question),
+        )
         .route("/api/worktrees", get(api::list_worktrees))
         .route("/api/tickets/{id}/worktree", delete(api::delete_worktree))
         .route("/api/autoplay", get(api::autoplay_status))

@@ -221,6 +221,7 @@ pub struct Ticket {
     created_at: String,
     updated_at: String,
     running: bool,
+    pending_question: bool,
     durations: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -258,12 +259,22 @@ fn ticket_to_json(conn: &rusqlite::Connection, state: &AppState, id: i64) -> Res
                 created_at: r.get(8)?,
                 updated_at: r.get(9)?,
                 running: false,
+                pending_question: false,
                 durations: serde_json::Map::new(),
             })
         },
     )?;
+    let pending_question: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM questions WHERE ticket_id = ?1 AND status = 'pending'",
+            params![id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
     Ok(Ticket {
         running: runner::is_running(state, id),
+        pending_question,
         durations: durations_for(conn, id),
         ..t
     })
@@ -601,6 +612,101 @@ pub async fn cancel_ticket(
     ticket_to_json(&conn, &state, id)
         .map_err(ApiError::from)
         .map(Json)
+}
+
+// ---------- human gate questions ----------
+
+#[derive(Serialize)]
+pub struct PendingQuestion {
+    id: i64,
+    ticket_id: i64,
+    project_id: i64,
+    ticket_title: String,
+    question: String,
+    options: Vec<String>,
+    created_at: String,
+}
+
+/// All questions waiting for a human answer, across every project.
+pub async fn list_pending_questions(
+    State(state): State<AppState>,
+) -> ApiResult<Json<Vec<PendingQuestion>>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT q.id, q.ticket_id, t.project_id, t.title, q.question, q.options, q.created_at
+             FROM questions q JOIN tickets t ON t.id = q.ticket_id
+             WHERE q.status = 'pending' ORDER BY q.id",
+        )
+        .map_err(ApiError::from)?;
+    let rows = stmt
+        .query_map([], |r| {
+            let options: String = r.get(5)?;
+            let options: Vec<String> = serde_json::from_str(&options).unwrap_or_default();
+            Ok(PendingQuestion {
+                id: r.get(0)?,
+                ticket_id: r.get(1)?,
+                project_id: r.get(2)?,
+                ticket_title: r.get(3)?,
+                question: r.get(4)?,
+                options,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(ApiError::from)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(ApiError::from)?);
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct AnswerInput {
+    answer: String,
+}
+
+/// Delivers the user's answer to the parked cycle through its oneshot waiter.
+pub async fn answer_question(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<AnswerInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if input.answer.trim().is_empty() {
+        return Err(ApiError::badreq("answer é obrigatório"));
+    }
+    let status: String = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT status FROM questions WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| ApiError::notfound(format!("pergunta {id} não encontrada")))?
+    };
+    if status != "pending" {
+        return Err(ApiError::badreq(format!(
+            "pergunta já foi respondida (status: {status})"
+        )));
+    }
+    let sender = state.waiters.lock().unwrap().remove(&id);
+    let Some(tx) = sender else {
+        return Err(ApiError::badreq(
+            "nenhum ciclo está aguardando esta pergunta",
+        ));
+    };
+    if tx.send(input.answer.trim().to_string()).is_err() {
+        // the cycle is gone; close the question so it does not linger
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE questions SET status = 'cancelled', answered_at = ?1 WHERE id = ?2",
+            params![runner::now(), id],
+        )?;
+        return Err(ApiError::badreq(
+            "o ciclo da tarefa não está mais aguardando esta pergunta",
+        ));
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- worktrees ----------

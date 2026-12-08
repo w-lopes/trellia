@@ -536,6 +536,50 @@ fieldset legend { font-size: 12px; color: var(--accent-2); padding: 0 6px; }
 .fs-item.fs-up, .fs-item.fs-home { color: var(--muted); }
 .fs-item.fs-up:hover, .fs-item.fs-home:hover { color: var(--accent-2); }
 
+/* ---------- human gate ---------- */
+.question-text {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+  white-space: pre-wrap;
+  font-size: 13.5px;
+}
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.question-option { text-align: left; }
+.question-option:hover { border-color: var(--accent); }
+
+.badge-question {
+  color: var(--yellow);
+  border-color: #4a3a1a;
+  cursor: pointer;
+  animation: pulse 1.5s infinite;
+}
+
+.question-banner {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel-2);
+  border: 1px solid var(--yellow);
+  color: var(--text);
+  padding: 10px 18px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  z-index: 150;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  animation: pulse 1.5s infinite;
+}
+.question-banner[hidden] { display: none; }
+
 /* ---------- scrollbars ---------- */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }

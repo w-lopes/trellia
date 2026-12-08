@@ -46,6 +46,10 @@ pub struct AppState {
     pub db: Db,
     pub config: Arc<Mutex<Config>>,
     pub running: Arc<Mutex<HashMap<i64, RunningHandle>>>,
+    /// Human gate: one-shot senders keyed by question id. The cycle task
+    /// parks on the receiver while waiting for the user's answer; the API
+    /// delivers it through here.
+    pub waiters: Arc<Mutex<HashMap<i64, tokio::sync::oneshot::Sender<String>>>>,
     pub autoplay: Arc<Mutex<AutoplayState>>,
     pub http: reqwest::Client,
 }
@@ -146,6 +150,7 @@ fn cancelled(state: &AppState, ticket_id: i64) -> bool {
 }
 
 struct TicketRow {
+    id: i64,
     project_id: i64,
     title: String,
     description: String,
@@ -157,17 +162,18 @@ struct TicketRow {
 fn fetch_ticket(db: &Db, ticket_id: i64) -> Result<TicketRow> {
     let conn = db.lock().unwrap();
     conn.query_row(
-        "SELECT project_id, title, description, status, attempts, last_feedback
+        "SELECT id, project_id, title, description, status, attempts, last_feedback
          FROM tickets WHERE id = ?1",
         params![ticket_id],
         |r| {
             Ok(TicketRow {
-                project_id: r.get(0)?,
-                title: r.get(1)?,
-                description: r.get(2)?,
-                status: r.get(3)?,
-                attempts: r.get(4)?,
-                last_feedback: r.get(5)?,
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+                status: r.get(4)?,
+                attempts: r.get(5)?,
+                last_feedback: r.get(6)?,
             })
         },
     )
@@ -184,7 +190,7 @@ fn fetch_project(db: &Db, project_id: i64) -> Result<(String, String, String)> {
     .map_err(Into::into)
 }
 
-fn build_prompt(ticket: &TicketRow) -> String {
+fn build_prompt(ticket: &TicketRow, question_answer: Option<&str>) -> String {
     let mut p = format!("Tarefa: {}\n\n{}\n", ticket.title, ticket.description);
     if ticket.attempts > 0 && !ticket.last_feedback.is_empty() {
         p.push_str(&format!(
@@ -192,7 +198,52 @@ fn build_prompt(ticket: &TicketRow) -> String {
             ticket.last_feedback
         ));
     }
+    if let Some(answer) = question_answer {
+        p.push_str(&format!(
+            "\n## Resposta do usuário à sua pergunta anterior\n{}\n\nContinue a tarefa com base nessa resposta.\n",
+            answer
+        ));
+    }
+    let qfile = question_file(ticket.id);
+    p.push_str(&format!(
+        "\n## Pergunta ao usuário (human gate)\n\
+         Se precisar de uma decisão do usuário para prosseguir e não puder decidir com segurança:\n\
+         1. NÃO adivinhe e NÃO finalize a tarefa.\n\
+         2. Escreva um arquivo JSON neste caminho absoluto: {}\n\
+            Formato: {{\"question\": \"pergunta objetiva\", \"options\": [\"opção 1\", \"opção 2\"]}}\n\
+            (\"options\" é opcional: lista de alternativas curtas; omita se for resposta livre)\n\
+         3. Encerre a execução imediatamente após escrever o arquivo.\n\
+         O Trellia mostrará a pergunta ao usuário e retomará a execução com a resposta.\n",
+        qfile.display()
+    ));
     p
+}
+
+/// Where the harness writes a question for the user (human gate protocol).
+fn question_file(ticket_id: i64) -> std::path::PathBuf {
+    crate::config::config_dir()
+        .join("questions")
+        .join(format!("ticket-{ticket_id}.json"))
+}
+
+fn parse_question_file(path: &std::path::Path) -> Result<(String, Vec<String>)> {
+    let text = std::fs::read_to_string(path)?;
+    let value: serde_json::Value = serde_json::from_str(text.trim())?;
+    let question = value["question"].as_str().unwrap_or("").trim().to_string();
+    if question.is_empty() {
+        anyhow::bail!("campo 'question' vazio");
+    }
+    let options = value["options"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| o.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((question, options))
 }
 
 enum Verdict {
@@ -309,6 +360,8 @@ async fn run_cycle(
     ctx: &git::GitContext,
     tb: Option<&mut git::TicketBranch>,
 ) -> Result<()> {
+    let qfile = question_file(ticket_id);
+    let mut question_answer: Option<String> = None;
     loop {
         let ticket = fetch_ticket(&state.db, ticket_id)?;
         if ticket.status == "done" || ticket.status == "failed" {
@@ -326,7 +379,8 @@ async fn run_cycle(
             .clone();
 
         // --- 1. run the harness ---
-        let prompt = build_prompt(&ticket);
+        let prompt = build_prompt(&ticket, question_answer.take().as_deref());
+        let _ = std::fs::remove_file(&qfile);
         let run_id = {
             let conn = state.db.lock().unwrap();
             conn.execute(
@@ -386,12 +440,19 @@ async fn run_cycle(
             Exited(std::process::ExitStatus),
             Cancelled,
             ExecErr(String),
+            AskedQuestion,
         }
 
         let outcome = loop {
             if cancelled(&state, ticket_id) {
                 kill_child(&state, ticket_id);
                 break Outcome::Cancelled;
+            }
+            // human gate: the harness wrote a question for the user — stop it
+            // (the protocol tells it to exit right after writing the file)
+            if qfile.exists() {
+                kill_child(&state, ticket_id);
+                break Outcome::AskedQuestion;
             }
             let poll = {
                 let running = state.running.lock().unwrap();
@@ -424,6 +485,11 @@ async fn run_cycle(
             None => Vec::new(),
         };
 
+        // the harness may have written the question file and exited cleanly
+        // before the poll loop noticed
+        let asked = matches!(outcome, Outcome::AskedQuestion)
+            || (matches!(outcome, Outcome::Exited(_)) && qfile.exists());
+
         let (output, exit_code, run_status) = match outcome {
             Outcome::Exited(status) => {
                 let mut text = String::from_utf8_lossy(&stdout).to_string();
@@ -445,6 +511,14 @@ async fn run_cycle(
                 }
                 (text, None, "cancelled")
             }
+            Outcome::AskedQuestion => {
+                let mut text = String::from_utf8_lossy(&stdout).to_string();
+                if !stderr.is_empty() {
+                    text.push_str("\n--- stderr ---\n");
+                    text.push_str(&String::from_utf8_lossy(&stderr));
+                }
+                (text, None, "waiting_user")
+            }
             Outcome::ExecErr(msg) => (msg, None, "error"),
         };
 
@@ -453,10 +527,15 @@ async fn run_cycle(
         }
         {
             let conn = state.db.lock().unwrap();
+            let ended = if run_status == "waiting_user" {
+                None::<String>
+            } else {
+                Some(now())
+            };
             conn.execute(
                 "UPDATE runs SET output = ?1, exit_code = ?2, status = ?3, ended_at = ?4
                  WHERE id = ?5",
-                params![output, exit_code, run_status, now(), run_id],
+                params![output, exit_code, run_status, ended, run_id],
             )?;
         }
 
@@ -470,6 +549,135 @@ async fn run_cycle(
             }
             finish_cancelled(&state, ticket_id, ctx, tb).await;
             return Ok(());
+        }
+
+        // --- 1b. human gate: park the cycle until the user answers ---
+        if asked {
+            // the harness exited but left a question: the run is not finished
+            if run_status != "waiting_user" {
+                let conn = state.db.lock().unwrap();
+                conn.execute(
+                    "UPDATE runs SET status = 'waiting_user', ended_at = NULL WHERE id = ?1",
+                    params![run_id],
+                )?;
+            }
+            match parse_question_file(&qfile) {
+                Ok((question, options)) => {
+                    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+                    let qid = {
+                        let conn = state.db.lock().unwrap();
+                        conn.execute(
+                            "INSERT INTO questions (ticket_id, run_id, question, options, status, created_at)
+                             VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+                            params![
+                                ticket_id,
+                                run_id,
+                                question,
+                                serde_json::to_string(&options)?,
+                                now()
+                            ],
+                        )?;
+                        conn.last_insert_rowid()
+                    };
+                    state.waiters.lock().unwrap().insert(qid, tx);
+                    let _ = add_event(
+                        &state.db,
+                        ticket_id,
+                        "question",
+                        &format!("aguardando resposta do usuário: {}", truncate(&question, 120)),
+                    );
+
+                    let mut rx = rx;
+                    let answer = loop {
+                        if cancelled(&state, ticket_id) {
+                            state.waiters.lock().unwrap().remove(&qid);
+                            {
+                                let conn = state.db.lock().unwrap();
+                                conn.execute(
+                                    "UPDATE questions SET status = 'cancelled', answered_at = ?1
+                                     WHERE id = ?2",
+                                    params![now(), qid],
+                                )?;
+                                conn.execute(
+                                    "UPDATE runs SET status = 'cancelled', ended_at = ?1
+                                     WHERE id = ?2",
+                                    params![now(), run_id],
+                                )?;
+                            }
+                            finish_cancelled(&state, ticket_id, ctx, tb).await;
+                            return Ok(());
+                        }
+                        tokio::select! {
+                            received = &mut rx => match received {
+                                Ok(ans) => break Some(ans),
+                                // sender gone without answering: give up on
+                                // this question and retry the harness
+                                Err(_) => {
+                                    let _ = std::fs::remove_file(&qfile);
+                                    let _ = add_event(
+                                        &state.db,
+                                        ticket_id,
+                                        "question",
+                                        "canal de resposta perdido; retomando sem resposta",
+                                    );
+                                    break None;
+                                }
+                            },
+                            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                        }
+                    };
+
+                    state.waiters.lock().unwrap().remove(&qid);
+                    {
+                        let conn = state.db.lock().unwrap();
+                        match &answer {
+                            Some(ans) => {
+                                conn.execute(
+                                    "UPDATE questions SET status = 'answered', answer = ?1, answered_at = ?2
+                                     WHERE id = ?3",
+                                    params![ans, now(), qid],
+                                )?;
+                                conn.execute(
+                                    "UPDATE runs SET status = 'answered', ended_at = ?1 WHERE id = ?2",
+                                    params![now(), run_id],
+                                )?;
+                            }
+                            None => {
+                                conn.execute(
+                                    "UPDATE questions SET status = 'cancelled', answered_at = ?1
+                                     WHERE id = ?2",
+                                    params![now(), qid],
+                                )?;
+                                conn.execute(
+                                    "UPDATE runs SET status = 'cancelled', ended_at = ?1 WHERE id = ?2",
+                                    params![now(), run_id],
+                                )?;
+                            }
+                        }
+                    }
+                    let _ = std::fs::remove_file(&qfile);
+                    if let Some(ans) = answer {
+                        let _ = add_event(
+                            &state.db,
+                            ticket_id,
+                            "question",
+                            &format!("resposta recebida: {}", truncate(&ans, 120)),
+                        );
+                        question_answer = Some(ans);
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    // malformed question file: ignore it and validate normally
+                    let _ = std::fs::remove_file(&qfile);
+                    let _ = add_event(
+                        &state.db,
+                        ticket_id,
+                        "question",
+                        &format!("arquivo de pergunta inválido ignorado: {e}"),
+                    );
+                }
+            }
         }
 
         // --- 2. validate ---

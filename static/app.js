@@ -8,6 +8,9 @@ const state = {
   dragTicketId: null,
   detailTicketId: null,
   autoplay: null,
+  questions: [],
+  currentQuestionId: null,
+  questionDismissed: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -181,6 +184,9 @@ function renderCard(t) {
 
   const badges = [];
   if (t.running) badges.push('<span class="badge badge-running">⚙ rodando</span>');
+  if (t.pending_question) {
+    badges.push('<span class="badge badge-question" title="O agente fez uma pergunta; clique para responder">❓ pergunta</span>');
+  }
   if (t.attempts > 0) {
     badges.push(`<span class="badge badge-attempts">tentativa ${t.attempts + (t.status === "failed" ? 0 : 1)}/3</span>`);
   }
@@ -229,6 +235,14 @@ function renderCard(t) {
       } catch (e) {
         toast(e.message, true);
       }
+    });
+  }
+
+  const qBadge = card.querySelector(".badge-question");
+  if (qBadge) {
+    qBadge.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openQuestionForTicket(t.id);
     });
   }
 
@@ -612,6 +626,106 @@ async function loadWorktrees() {
   }
 }
 
+// ---------- human gate (perguntas do agente ao usuário) ----------
+
+async function loadQuestions() {
+  try {
+    state.questions = await api("/api/questions/pending");
+  } catch (e) {
+    return; // best-effort: não incomoda o usuário
+  }
+  renderQuestions();
+}
+
+function renderQuestions() {
+  const qs = state.questions;
+  const modal = $("#modal-question");
+  const banner = $("#question-banner");
+  if (!qs.length) {
+    banner.hidden = true;
+    modal.hidden = true;
+    state.currentQuestionId = null;
+    state.questionDismissed = false;
+    return;
+  }
+  const q = qs[0];
+  fillQuestionModal(q);
+  if (modal.hidden) {
+    if (state.questionDismissed) {
+      banner.hidden = false;
+      banner.textContent =
+        `❓ ${qs.length} pergunta(s) aguardando resposta — clique para abrir`;
+    } else {
+      modal.hidden = false; // nova pergunta: abre o dialog automaticamente
+      banner.hidden = true;
+    }
+  } else {
+    banner.hidden = true;
+  }
+}
+
+function fillQuestionModal(q) {
+  if (state.currentQuestionId === q.id) return; // já exibida, não apaga a digitação
+  state.currentQuestionId = q.id;
+  $("#question-ticket").textContent = `#${q.ticket_id} · ${q.ticket_title}`;
+  $("#question-text").textContent = q.question;
+  const opts = $("#question-options");
+  opts.innerHTML = "";
+  for (const opt of q.options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn question-option";
+    btn.textContent = opt;
+    btn.addEventListener("click", () => submitAnswer(q.id, opt));
+    opts.appendChild(btn);
+  }
+  $("#question-answer").value = "";
+}
+
+async function submitAnswer(qid, answer) {
+  try {
+    await api(`/api/questions/${qid}/answer`, "POST", { answer });
+    toast("Resposta enviada; a tarefa vai continuar");
+    state.currentQuestionId = null;
+    await loadQuestions();
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+    await loadQuestions();
+  }
+}
+
+function openQuestionForTicket(ticketId) {
+  const q = state.questions.find((x) => x.ticket_id === ticketId);
+  if (!q) {
+    toast("Nenhuma pergunta pendente para esta tarefa");
+    return;
+  }
+  state.currentQuestionId = null; // força recarregar o conteúdo
+  fillQuestionModal(q);
+  $("#modal-question").hidden = false;
+}
+
+$("#question-submit").addEventListener("click", () => {
+  const answer = $("#question-answer").value.trim();
+  if (!answer) {
+    toast("Escreva uma resposta ou escolha uma opção", true);
+    return;
+  }
+  if (state.currentQuestionId !== null) submitAnswer(state.currentQuestionId, answer);
+});
+
+$("#question-later").addEventListener("click", () => {
+  state.questionDismissed = true;
+  $("#modal-question").hidden = true;
+  renderQuestions();
+});
+
+$("#question-banner").addEventListener("click", () => {
+  state.questionDismissed = false;
+  renderQuestions();
+});
+
 // ---------- fs browser ----------
 
 const fsState = { current: null };
@@ -749,6 +863,8 @@ $$("[data-close]").forEach((btn) => {
 });
 $$(".modal-backdrop").forEach((backdrop) => {
   backdrop.addEventListener("click", (ev) => {
+    // o dialog de human gate só fecha pelo botão "Responder depois"
+    if (backdrop.id === "modal-question") return;
     if (ev.target === backdrop) closeModal("#" + backdrop.id);
   });
 });
@@ -789,6 +905,7 @@ loadAutoplay();
 // poll board + autoplay status to reflect harness/validation progress
 setInterval(() => {
   loadAutoplay();
+  loadQuestions();
   // keep the sidebar counters in sync with harness-driven status changes
   loadProjects().catch(() => {});
   if (state.currentProjectId !== null && $("#modal-detail").hidden) {
@@ -798,3 +915,4 @@ setInterval(() => {
     loadWorktrees();
   }
 }, 4000);
+loadQuestions();
