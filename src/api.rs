@@ -59,6 +59,9 @@ pub struct Project {
     base_branch: String,
     created_at: String,
     ticket_count: i64,
+    /// Maximum number of tickets allowed in the project's Doing column
+    /// (WIP limit). 0 means no limit.
+    wip_limit: i64,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +70,19 @@ pub struct ProjectInput {
     path: String,
     #[serde(default)]
     base_branch: String,
+    /// WIP limit for the project's Doing column; 0 = no limit. When absent
+    /// (old clients), creation defaults to 0 and updates keep the current value.
+    #[serde(default)]
+    wip_limit: Option<i64>,
+}
+
+/// Validates an incoming `wip_limit` value; `None` means "not specified".
+fn normalize_wip_limit(v: Option<i64>) -> Result<i64, ApiError> {
+    match v {
+        None => Ok(0),
+        Some(n) if n < 0 => Err(ApiError::badreq("wip_limit deve ser >= 0 (0 = sem limite)")),
+        Some(n) => Ok(n),
+    }
 }
 
 pub async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<Project>>> {
@@ -75,7 +91,8 @@ pub async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<
         .prepare(
             "SELECT p.id, p.name, p.path, p.base_branch, p.created_at,
                     (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id
-                       AND t.status IN ('todo', 'doing', 'validating'))
+                       AND t.status IN ('todo', 'doing', 'validating')),
+                    p.wip_limit
              FROM projects p ORDER BY p.name",
         )
         .map_err(ApiError::from)?;
@@ -88,6 +105,7 @@ pub async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<
                 base_branch: r.get(3)?,
                 created_at: r.get(4)?,
                 ticket_count: r.get(5)?,
+                wip_limit: r.get(6)?,
             })
         })
         .map_err(ApiError::from)?;
@@ -113,12 +131,13 @@ pub async fn create_project(
             path.display()
         )));
     }
+    let wip_limit = normalize_wip_limit(input.wip_limit)?;
     let id = {
         let conn = state.db.lock().unwrap();
         conn.execute(
-            "INSERT INTO projects (name, path, base_branch, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![input.name.trim(), path.display().to_string(), input.base_branch, runner::now()],
+            "INSERT INTO projects (name, path, base_branch, wip_limit, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![input.name.trim(), path.display().to_string(), input.base_branch, wip_limit, runner::now()],
         )
         .map_err(ApiError::from)?;
         conn.last_insert_rowid()
@@ -135,7 +154,8 @@ pub async fn get_project(
         .query_row(
             "SELECT p.id, p.name, p.path, p.base_branch, p.created_at,
                     (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id
-                       AND t.status IN ('todo', 'doing', 'validating'))
+                       AND t.status IN ('todo', 'doing', 'validating')),
+                    p.wip_limit
              FROM projects p WHERE p.id = ?1",
             params![id],
             |r| {
@@ -146,6 +166,7 @@ pub async fn get_project(
                     base_branch: r.get(3)?,
                     created_at: r.get(4)?,
                     ticket_count: r.get(5)?,
+                    wip_limit: r.get(6)?,
                 })
             },
         )
@@ -162,13 +183,18 @@ pub async fn update_project(
     if input.name.trim().is_empty() {
         return Err(ApiError::badreq("name é obrigatório"));
     }
+    let wip_limit = match input.wip_limit {
+        Some(n) => Some(normalize_wip_limit(Some(n))?),
+        None => None, // keep the current limit (old clients may omit it)
+    };
     {
         let conn = state.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE projects SET name = ?1, path = ?2, base_branch = ?3
-                 WHERE id = ?4",
-                params![input.name.trim(), input.path.trim(), input.base_branch, id],
+                "UPDATE projects SET name = ?1, path = ?2, base_branch = ?3,
+                        wip_limit = COALESCE(?4, wip_limit)
+                 WHERE id = ?5",
+                params![input.name.trim(), input.path.trim(), input.base_branch, wip_limit, id],
             )
             .map_err(ApiError::from)?;
         if n == 0 {
@@ -539,12 +565,14 @@ pub async fn play_ticket(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Ticket>> {
-    let current = {
+    let (current, project_id, wip_limit) = {
         let conn = state.db.lock().unwrap();
         conn.query_row(
-            "SELECT status FROM tickets WHERE id = ?1",
+            "SELECT t.status, t.project_id, p.wip_limit
+             FROM tickets t JOIN projects p ON p.id = t.project_id
+             WHERE t.id = ?1",
             params![id],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
         )
         .map_err(|_| ApiError::notfound(format!("ticket {id} não encontrado")))?
     };
@@ -557,6 +585,26 @@ pub async fn play_ticket(
     }
     if current == "done" {
         return Err(ApiError::badreq("tarefa já está em Done"));
+    }
+
+    // WIP limit: do not start a task while the project's Doing column is full
+    // (0 = no limit). Checked before dispatching, so nothing runs if it blocks.
+    if wip_limit > 0 {
+        let doing: i64 = {
+            let conn = state.db.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM tickets WHERE project_id = ?1 AND status = 'doing'",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .map_err(ApiError::from)?
+        };
+        if doing >= wip_limit {
+            return Err(ApiError::badreq(format!(
+                "limite WIP atingido: {doing} de {wip_limit} tarefa(s) em Doing neste projeto; \
+                 aguarde uma finalizar ou ajuste o limite em Editar projeto"
+            )));
+        }
     }
 
     // respect the concurrency limit: no more than `max_concurrent_tasks`

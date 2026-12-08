@@ -164,11 +164,19 @@ async function loadBoard() {
 }
 
 function renderBoard() {
+  const project = state.projects.find((p) => p.id === state.currentProjectId);
   for (const status of ["todo", "doing", "validating", "done", "failed"]) {
     const body = document.querySelector(`[data-drop="${status}"]`);
     body.innerHTML = "";
     const tickets = state.tickets.filter((t) => t.status === status);
-    document.querySelector(`[data-count="${status}"]`).textContent = tickets.length;
+    const countEl = document.querySelector(`[data-count="${status}"]`);
+    countEl.textContent = tickets.length;
+    countEl.classList.remove("wip-full");
+    if (status === "doing" && project && project.wip_limit > 0) {
+      // show the WIP limit next to the Doing count (e.g. "1/2")
+      countEl.textContent = `${tickets.length}/${project.wip_limit}`;
+      countEl.classList.toggle("wip-full", tickets.length >= project.wip_limit);
+    }
     for (const t of tickets) body.appendChild(renderCard(t));
   }
 }
@@ -429,6 +437,7 @@ function openProjectModal(project = null) {
   form.elements.name.value = project ? project.name : "";
   form.elements.path.value = project ? project.path : "";
   form.elements.base_branch.value = project ? project.base_branch : "";
+  form.elements.wip_limit.value = project ? project.wip_limit : 0;
   $("#modal-project-title").textContent = project ? "Editar projeto" : "Novo projeto";
   openModal("#modal-project");
 }
@@ -441,6 +450,7 @@ $("#form-project").addEventListener("submit", async (ev) => {
     name: form.elements.name.value,
     path: form.elements.path.value,
     base_branch: form.elements.base_branch.value,
+    wip_limit: Math.max(0, parseInt(form.elements.wip_limit.value, 10) || 0),
   };
   try {
     if (id) {

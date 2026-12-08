@@ -82,6 +82,9 @@
         <label>Branch base <span class="muted">(opcional)</span>
           <input type="text" name="base_branch" placeholder="main">
         </label>
+        <label>Limite WIP <span class="muted">(máx. de tarefas em Doing; 0 = sem limite)</span>
+          <input type="number" name="wip_limit" min="0" step="1" value="0">
+        </label>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
           <button type="submit" class="btn btn-primary">Salvar</button>
