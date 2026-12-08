@@ -222,11 +222,26 @@ body { display: flex; overflow: hidden; }
 .card.dragging { opacity: 0.5; }
 .card.running { border-color: var(--blue); }
 
+.card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.card-id {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
 .card-title {
   font-weight: 600;
   font-size: 13px;
-  margin-bottom: 6px;
   word-break: break-word;
+  flex: 1;
+  min-width: 0;
 }
 
 .card-meta {
