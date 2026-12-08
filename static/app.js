@@ -11,6 +11,8 @@ const state = {
   questions: [],
   currentQuestionId: null,
   questionDismissed: false,
+  // "mostrar todos" nas colunas Done/Failed (revela tickets com mais de 14 dias)
+  showOld: { done: false, failed: false },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -68,6 +70,17 @@ function fmtDateTime(iso) {
   return d.toLocaleString("pt-BR", {
     day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
   });
+}
+
+/** Colunas terminais: ordenação por data de entrada e filtro de tickets antigos. */
+const TERMINAL_STATUSES = ["done", "failed"];
+const OLD_COLUMN_DAYS = 14;
+const OLD_COLUMN_MS = OLD_COLUMN_DAYS * 24 * 60 * 60 * 1000;
+
+/** Data (ms since epoch) em que o ticket entrou na coluna atual; null se desconhecida. */
+function enteredAtMs(t) {
+  const ms = new Date(t.status_changed_at || t.updated_at || t.created_at).getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function openModal(id) { $(id).hidden = false; syncRoute(); }
@@ -179,10 +192,31 @@ function renderBoard() {
   for (const status of ["todo", "doing", "validating", "done", "failed"]) {
     const body = document.querySelector(`[data-drop="${status}"]`);
     body.innerHTML = "";
-    const tickets = state.tickets.filter((t) => t.status === status);
+    let tickets = state.tickets.filter((t) => t.status === status);
     const countEl = document.querySelector(`[data-count="${status}"]`);
-    countEl.textContent = tickets.length;
     countEl.classList.remove("wip-full");
+
+    if (TERMINAL_STATUSES.includes(status)) {
+      // Done/Failed: mais recentes primeiro (data de entrada na coluna, DESC);
+      // tickets com mais de OLD_COLUMN_DAYS dias ficam ocultos até "mostrar todos"
+      tickets.sort((a, b) => {
+        const ma = enteredAtMs(a);
+        const mb = enteredAtMs(b);
+        if (ma === null && mb === null) return 0;
+        if (ma === null) return 1; // data desconhecida vai para o fim
+        if (mb === null) return -1;
+        return mb - ma;
+      });
+      const cutoff = Date.now() - OLD_COLUMN_MS;
+      const recent = tickets.filter((t) => {
+        const ms = enteredAtMs(t);
+        return ms === null || ms >= cutoff;
+      });
+      renderColumnToggle(status, tickets.length - recent.length);
+      if (!state.showOld[status]) tickets = recent;
+    }
+
+    countEl.textContent = tickets.length;
     if (status === "doing" && project && project.wip_limit > 0) {
       // show the WIP limit next to the Doing count (e.g. "1/2")
       countEl.textContent = `${tickets.length}/${project.wip_limit}`;
@@ -190,6 +224,34 @@ function renderBoard() {
     }
     for (const t of tickets) body.appendChild(renderCard(t));
   }
+}
+
+/** Botão "mostrar todos (N)" / "ocultar antigos" no header das colunas Done/Failed. */
+function renderColumnToggle(status, hiddenOldCount) {
+  const btn = document.querySelector(`[data-toggle="${status}"]`);
+  if (!btn) return;
+  const label = status === "done" ? "Done" : "Failed";
+  if (state.showOld[status]) {
+    btn.hidden = false;
+    btn.textContent = "ocultar antigos";
+    btn.title = `Ocultar tickets com mais de ${OLD_COLUMN_DAYS} dias em ${label}`;
+  } else if (hiddenOldCount > 0) {
+    btn.hidden = false;
+    btn.textContent = `mostrar todos (${hiddenOldCount})`;
+    btn.title = `Mostrar ${hiddenOldCount} ticket(s) com mais de ${OLD_COLUMN_DAYS} dias em ${label}`;
+  } else {
+    btn.hidden = true;
+  }
+}
+
+function setupColumnToggles() {
+  $$("[data-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const status = btn.dataset.toggle;
+      state.showOld[status] = !state.showOld[status];
+      renderBoard();
+    });
+  });
 }
 
 function renderCard(t) {
@@ -904,6 +966,7 @@ function escapeHtml(s) {
 // ---------- init ----------
 
 setupDropZones();
+setupColumnToggles();
 
 const route = parseRoute();
 if (route.projectId !== null && !Number.isNaN(route.projectId)) {

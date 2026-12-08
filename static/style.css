@@ -170,6 +170,21 @@ body { display: flex; overflow: hidden; }
   background: rgba(248, 113, 113, 0.12);
   font-weight: 600;
 }
+.col-toggle {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-family: inherit;
+  padding: 2px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.col-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent-dim);
+}
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot-todo { background: var(--muted); }
