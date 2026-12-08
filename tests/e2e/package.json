@@ -1,0 +1,12 @@
+{
+  "name": "trellia-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Testes E2E do frontend Trellia (jsdom + servidor real)",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}
