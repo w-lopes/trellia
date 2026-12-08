@@ -191,6 +191,25 @@ fn fetch_project(db: &Db, project_id: i64) -> Result<(String, String, String)> {
     .map_err(Into::into)
 }
 
+/// Global prompt rule appended to every task prompt, in every project and in
+/// every attempt: the task must always deliver unit tests, and tests must
+/// never call real APIs or services — every external dependency is mocked.
+const UNITS_GLOBAL_RULE: &str = "\
+## Regra global de validação (todos os projetos)\n\
+- Sempre adicione testes unitários (units) cobrindo o código criado ou alterado nesta tarefa.\n\
+- Os testes NUNCA devem fazer chamadas reais de APIs ou serviços: use mocks para qualquer \
+dependência externa (HTTP, bancos de dados, filesystem, relógio etc.).\n\
+- A validação automática reprova a tarefa se faltarem testes unitários ou se os testes \
+fizerem chamadas reais.\n";
+
+/// Global rule enforced by the validation LLM in every project: unit tests
+/// are always required and must never call real APIs or services (mocks only).
+const UNITS_VALIDATOR_RULE: &str = "Regra global (todos os projetos): avalie também se o \
+trabalho entregue inclui testes unitários (units) cobrindo o código alterado. Os testes \
+nunca devem fazer chamadas reais de APIs ou serviços — devem usar mocks. Se faltarem \
+testes unitários ou se houver indício de chamadas reais a serviços externos, responda \
+\"fail\" e explique o motivo.";
+
 fn build_prompt(ticket: &TicketRow, question_answer: Option<&str>) -> String {
     let mut p = format!("Tarefa: {}\n\n{}\n", ticket.title, ticket.description);
     if ticket.attempts > 0 && !ticket.last_feedback.is_empty() {
@@ -205,6 +224,9 @@ fn build_prompt(ticket: &TicketRow, question_answer: Option<&str>) -> String {
             answer
         ));
     }
+    // global units rule: every project, every attempt (including corrections)
+    p.push('\n');
+    p.push_str(UNITS_GLOBAL_RULE);
     let qfile = question_file(ticket.id);
     p.push_str(&format!(
         "\n## Pergunta ao usuário (human gate)\n\
@@ -782,6 +804,20 @@ async fn run_cycle(
     }
 }
 
+/// System prompt of the validation LLM. Includes the global units rule that
+/// applies to every project: the task only passes when it delivers unit tests
+/// and those tests never call real APIs or services (mocks only).
+fn validation_system_prompt() -> String {
+    format!(
+        "Você é um validador rigoroso de tarefas de programação. \
+         Avalie se a saída do agente de codificação cumpre a tarefa solicitada. \
+         {rule} \
+         Responda apenas com JSON no formato {{\"verdict\": \"pass\" ou \"fail\", \"reason\": \"explicação curta\"}}. \
+         Use \"pass\" apenas se a tarefa foi claramente concluída; na dúvida, use \"fail\".",
+        rule = UNITS_VALIDATOR_RULE
+    )
+}
+
 async fn validate_with_llm(
     state: &AppState,
     cfg: &Config,
@@ -801,10 +837,7 @@ async fn validate_with_llm(
     }
 
     let truncated: String = output.chars().take(12_000).collect();
-    let system = "Você é um validador rigoroso de tarefas de programação. \
-        Avalie se a saída do agente de codificação cumpre a tarefa solicitada. \
-        Responda apenas com JSON no formato {\"verdict\": \"pass\" ou \"fail\", \"reason\": \"explicação curta\"}. \
-        Use \"pass\" apenas se a tarefa foi claramente concluída; na dúvida, use \"fail\".";
+    let system = validation_system_prompt();
     let user = format!(
         "### Tarefa\n{}\n\n### Descrição\n{}\n\n### Saída do agente\n```\n{}\n```\n",
         ticket.title, ticket.description, truncated
@@ -1154,4 +1187,102 @@ fn parse_ticket_choice(content: &str, candidates: &[TodoTicket]) -> Option<i64> 
     let value: serde_json::Value = serde_json::from_str(&content[start..=end]).ok()?;
     let id = value["ticket_id"].as_i64()?;
     candidates.iter().find(|t| t.id == id).map(|t| t.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(attempts: i64, last_feedback: &str) -> TicketRow {
+        TicketRow {
+            id: 42,
+            project_id: 7,
+            title: "Implementar login".to_string(),
+            description: "Adicionar autenticação".to_string(),
+            status: "doing".to_string(),
+            attempts,
+            last_feedback: last_feedback.to_string(),
+        }
+    }
+
+    #[test]
+    fn prompt_contem_tarefa_descricao_e_human_gate() {
+        let p = build_prompt(&ticket(0, ""), None);
+        assert!(p.contains("Tarefa: Implementar login"));
+        assert!(p.contains("Adicionar autenticação"));
+        assert!(p.contains("human gate"));
+        assert!(p.contains("ticket-42.json"));
+    }
+
+    #[test]
+    fn prompt_contem_feedback_quando_houve_reprovacao() {
+        let p = build_prompt(&ticket(2, "faltou tratamento de erro"), None);
+        assert!(p.contains("faltou tratamento de erro"));
+        assert!(p.contains("Corrija os problemas"));
+    }
+
+    #[test]
+    fn prompt_contem_resposta_do_usuario() {
+        let p = build_prompt(&ticket(0, ""), Some("use o banco local"));
+        assert!(p.contains("use o banco local"));
+        assert!(p.contains("Resposta do usuário"));
+    }
+
+    #[test]
+    fn prompt_sempre_inclui_regra_global_de_units() {
+        // regra global para todos os projetos, em toda tentativa
+        let p = build_prompt(&ticket(0, ""), None);
+        assert!(p.contains("Regra global"));
+        assert!(p.contains("testes unitários"));
+        assert!(p.contains("mocks"));
+        assert!(p.contains("NUNCA"));
+        assert!(p.contains("chamadas reais"));
+        // também nas tentativas de correção (após reprovação)
+        let p2 = build_prompt(&ticket(1, "algo falhou"), None);
+        assert!(p2.contains("Regra global"));
+        // e quando há resposta do usuário
+        let p3 = build_prompt(&ticket(0, ""), Some("ok"));
+        assert!(p3.contains("Regra global"));
+    }
+
+    #[test]
+    fn validador_exige_units_com_mock_sem_chamadas_reais() {
+        let s = validation_system_prompt();
+        assert!(s.contains("testes unitários"));
+        assert!(s.contains("mocks"));
+        assert!(s.contains("chamadas reais"));
+        assert!(s.contains("todos os projetos"));
+        assert!(s.contains("\"pass\""));
+        assert!(s.contains("\"fail\""));
+    }
+
+    #[test]
+    fn parse_verdict_pass_fail_e_texto_extra() {
+        assert!(matches!(
+            parse_verdict("{\"verdict\": \"pass\", \"reason\": \"ok\"}"),
+            Ok(Verdict::Pass(_))
+        ));
+        assert!(matches!(
+            parse_verdict("{\"verdict\": \"FAIL\", \"reason\": \"x\"}"),
+            Ok(Verdict::Fail(_))
+        ));
+        assert!(matches!(
+            parse_verdict("bla {\"verdict\": \"pass\", \"reason\": \"ok\"} fim"),
+            Ok(Verdict::Pass(_))
+        ));
+    }
+
+    #[test]
+    fn parse_verdict_rejeita_resposta_invalida() {
+        assert!(parse_verdict("sem json aqui").is_err());
+        assert!(parse_verdict("{\"verdict\": \"talvez\"}").is_err());
+    }
+
+    #[test]
+    fn truncate_preserva_curto_e_corta_longo() {
+        assert_eq!(truncate("abc", 10), "abc");
+        let t = truncate("abcdef", 3);
+        assert!(t.starts_with("abc"));
+        assert!(t.contains('…'));
+    }
 }
