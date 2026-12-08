@@ -284,7 +284,10 @@ function renderCard(t) {
 
   const canPlay = t.status === "todo" || t.status === "failed";
   card.innerHTML = `
-    <div class="card-title">${escapeHtml(t.title)}</div>
+    <div class="card-head">
+      <span class="card-id">#${t.id}</span>
+      <div class="card-title">${escapeHtml(t.title)}</div>
+    </div>
     <div class="card-meta">
       ${badges.join("")}
       ${t.running ? '<button class="card-cancel" title="Interromper execução">⏹</button>' : ""}

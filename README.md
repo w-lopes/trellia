@@ -9,6 +9,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 
 - **Projetos**: Registre projetos com nome, caminho no filesystem e branch base opcional (para onde as tarefas são mescladas)
 - **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
+- **Id no card**: Cada card mostra o id do ticket antes do título (`#12`), facilitando a referência em conversas, logs e worktrees
 - **Datetime no card**: Cada card mostra a data e hora em que entrou na coluna atual (`dd/mm hh:mm`); bancos antigos são migrados automaticamente com backfill a partir da timeline
 - **Done/Failed só mostram os últimos 14 dias**: As colunas são ordenadas pela data de entrada no ticket (mais recentes primeiro) e tickets na coluna há mais de 14 dias ficam ocultos; o botão "mostrar todos (N)" no header revela os antigos (e "ocultar antigos" esconde de novo)
 - **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code, opencode ou claude code) para programar a tarefa
