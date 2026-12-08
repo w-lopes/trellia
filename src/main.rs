@@ -7,7 +7,7 @@ mod runner;
 use axum::body::Body;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use runner::AppState;
 use rust_embed::RustEmbed;
@@ -77,6 +77,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/tickets/{id}/move", post(api::move_ticket))
         .route("/api/tickets/{id}/play", post(api::play_ticket))
         .route("/api/tickets/{id}/cancel", post(api::cancel_ticket))
+        .route("/api/worktrees", get(api::list_worktrees))
+        .route("/api/tickets/{id}/worktree", delete(api::delete_worktree))
         .route("/api/autoplay", get(api::autoplay_status))
         .route("/api/autoplay/start", post(api::autoplay_start))
         .route("/api/autoplay/pause", post(api::autoplay_pause))

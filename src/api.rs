@@ -1,4 +1,5 @@
 use crate::config::{self, Config};
+use crate::git;
 use crate::runner::{self, AppState};
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
@@ -454,12 +455,38 @@ pub async fn delete_ticket(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     runner::cancel(&state, id);
-    let conn = state.db.lock().unwrap();
-    let n = conn
-        .execute("DELETE FROM tickets WHERE id = ?1", params![id])
-        .map_err(ApiError::from)?;
+    let worktree = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT worktree_path FROM tickets WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    };
+    let project_path = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT p.path FROM tickets t JOIN projects p ON p.id = t.project_id
+             WHERE t.id = ?1",
+            params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    };
+    let n = {
+        let conn = state.db.lock().unwrap();
+        conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])
+            .map_err(ApiError::from)?
+    };
     if n == 0 {
         return Err(ApiError::notfound(format!("ticket {id} não encontrado")));
+    }
+    // clean up the ticket's worktree, if any
+    if let (Some(wt), Some(pp)) = (worktree, project_path) {
+        if !wt.is_empty() {
+            let _ = git::remove_worktree(&pp, &wt).await;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -530,6 +557,15 @@ pub async fn play_ticket(
         return Err(ApiError::badreq("tarefa já está em Done"));
     }
 
+    // respect the concurrency limit: no more than `max_concurrent_tasks`
+    // running at the same time
+    let max = state.config.lock().unwrap().max_concurrent_tasks.max(1);
+    if state.running.lock().unwrap().len() >= max {
+        return Err(ApiError::badreq(format!(
+            "limite de {max} tarefa(s) simultânea(s) atingido; aguarde ou aumente em Configurações"
+        )));
+    }
+
     // replaying a failed ticket resets the retry counter
     if current == "failed" {
         let conn = state.db.lock().unwrap();
@@ -563,6 +599,93 @@ pub async fn cancel_ticket(
     ticket_to_json(&conn, &state, id)
         .map_err(ApiError::from)
         .map(Json)
+}
+
+// ---------- worktrees ----------
+
+#[derive(Serialize)]
+pub struct WorktreeEntry {
+    ticket_id: i64,
+    project_id: i64,
+    project_name: String,
+    title: String,
+    status: String,
+    running: bool,
+    branch: String,
+    path: String,
+}
+
+/// Lists the git worktrees created for tickets, with the card status next to
+/// each one, for the worktrees popup.
+pub async fn list_worktrees(State(state): State<AppState>) -> ApiResult<Json<Vec<WorktreeEntry>>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.id, t.project_id, p.name, t.title, t.status, t.branch, t.worktree_path
+             FROM tickets t JOIN projects p ON p.id = t.project_id
+             WHERE t.worktree_path != '' ORDER BY t.id DESC",
+        )
+        .map_err(ApiError::from)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(WorktreeEntry {
+                ticket_id: r.get(0)?,
+                project_id: r.get(1)?,
+                project_name: r.get(2)?,
+                title: r.get(3)?,
+                status: r.get(4)?,
+                running: false,
+                branch: r.get(5)?,
+                path: r.get(6)?,
+            })
+        })
+        .map_err(ApiError::from)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let mut entry = row.map_err(ApiError::from)?;
+        entry.running = runner::is_running(&state, entry.ticket_id);
+        out.push(entry);
+    }
+    Ok(Json(out))
+}
+
+/// Removes the worktree of a ticket (the task branch is preserved). Running
+/// tickets must be interrupted first.
+pub async fn delete_worktree(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    if runner::is_running(&state, id) {
+        return Err(ApiError::badreq(
+            "interrompa a tarefa antes de remover o worktree",
+        ));
+    }
+    let (project_path, worktree) = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT p.path, t.worktree_path
+             FROM tickets t JOIN projects p ON p.id = t.project_id
+             WHERE t.id = ?1 AND t.worktree_path != ''",
+            params![id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(|_| ApiError::notfound(format!("ticket {id} sem worktree")))?
+    };
+    let notes = git::remove_worktree(&project_path, &worktree)
+        .await
+        .map_err(ApiError::from)?;
+    {
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE tickets SET worktree_path = '', updated_at = ?1 WHERE id = ?2",
+            params![runner::now(), id],
+        )
+        .map_err(ApiError::from)?;
+    }
+    if !notes.is_empty() {
+        runner::add_event(&state.db, id, "git", &notes.join("; "))?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------- autoplay ----------

@@ -19,14 +19,15 @@ pub struct RunningHandle {
 }
 
 /// Autoplay mode: while active and not paused, the LLM keeps choosing the
-/// next To Do ticket and running it, one at a time.
+/// next To Do ticket and running it, up to `max_concurrent_tasks` at a time.
 #[derive(Clone, Debug, Serialize)]
 pub struct AutoplayState {
     pub active: bool,
     pub paused: bool,
     /// When set, only tickets of this project are considered.
     pub project_id: Option<i64>,
-    pub current_ticket: Option<i64>,
+    /// Tickets dispatched by autoplay that are still running.
+    pub running_tickets: Vec<i64>,
 }
 
 impl Default for AutoplayState {
@@ -35,7 +36,7 @@ impl Default for AutoplayState {
             active: false,
             paused: false,
             project_id: None,
-            current_ticket: None,
+            running_tickets: Vec::new(),
         }
     }
 }
@@ -199,9 +200,11 @@ enum Verdict {
     Fail(String),
 }
 
-/// Full ticket lifecycle: git branch -> harness -> validation -> retry loop
-/// -> merge or restore. Every git step is a no-op for projects without a
-/// repository, so non-git projects keep working exactly as before.
+/// Full ticket lifecycle: git worktree -> harness -> validation -> retry loop
+/// -> merge or keep the worktree. The harness runs inside the ticket's
+/// worktree, so the project's main working copy is never touched and several
+/// tasks can run concurrently. Every git step is a no-op for projects without
+/// a repository, so non-git projects keep working exactly as before.
 async fn cycle(state: AppState, ticket_id: i64) -> Result<()> {
     let ticket = fetch_ticket(&state.db, ticket_id)?;
     if ticket.status == "done" || ticket.status == "failed" {
@@ -215,8 +218,9 @@ async fn cycle(state: AppState, ticket_id: i64) -> Result<()> {
             {
                 let conn = state.db.lock().unwrap();
                 let _ = conn.execute(
-                    "UPDATE tickets SET branch = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![tb.branch, now(), ticket_id],
+                    "UPDATE tickets SET branch = ?1, worktree_path = ?2, updated_at = ?3
+                     WHERE id = ?4",
+                    params![tb.branch, tb.worktree_path, now(), ticket_id],
                 );
             }
             Some(tb)
@@ -231,7 +235,8 @@ async fn cycle(state: AppState, ticket_id: i64) -> Result<()> {
 
     let result = run_cycle(state.clone(), ticket_id, &project_name, &ctx, tb.as_mut()).await;
     if let Err(e) = result {
-        // unexpected error: put the repo back where it was, then fail the ticket
+        // unexpected error: commit whatever is pending in the worktree,
+        // then fail the ticket
         if let Some(tb) = tb.as_mut() {
             for note in git::restore(&ctx, tb, ticket_id).await.unwrap_or_default() {
                 let _ = add_event(&state.db, ticket_id, "git", &note);
@@ -259,9 +264,10 @@ pub fn add_event(db: &Db, ticket_id: i64, kind: &str, detail: &str) -> Result<()
     Ok(())
 }
 
-/// After a cancellation: restore the repo (WIP commit on the task branch) and
-/// put the ticket back in To Do so it can be resumed later. Keeps a manual
-/// status change if the user moved the ticket while the cycle was running.
+/// After a cancellation: commit the pending work in the worktree and put the
+/// ticket back in To Do so it can be resumed later. The worktree is kept for
+/// the next attempt. Keeps a manual status change if the user moved the
+/// ticket while the cycle was running.
 async fn finish_cancelled(
     state: &AppState,
     ticket_id: i64,
@@ -294,7 +300,8 @@ async fn finish_cancelled(
 }
 
 /// The harness/validation/retry loop. Git cleanup happens at each exit point:
-/// merge into the base branch on pass, WIP-restore on cancel or give-up.
+/// merge into the base branch and remove the worktree on pass; WIP commit in
+/// the worktree (which is kept) on cancel or give-up.
 async fn run_cycle(
     state: AppState,
     ticket_id: i64,
@@ -336,7 +343,13 @@ async fn run_cycle(
                 .iter()
                 .map(|a| a.replace("{prompt}", &prompt)),
         );
-        cmd.current_dir(&project_path);
+        // the harness runs inside the ticket's worktree (or the project
+        // path directly for non-git projects)
+        let work_dir = match tb {
+            Some(ref t) => t.worktree_path.clone(),
+            None => project_path.to_string(),
+        };
+        cmd.current_dir(&work_dir);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -344,7 +357,7 @@ async fn run_cycle(
 
         let mut child = cmd.spawn().map_err(|e| {
             anyhow!(
-                "falha ao executar '{harness_name}' em {project_path} ({project_name}): {e}"
+                "falha ao executar '{harness_name}' em {work_dir} ({project_name}): {e}"
             )
         })?;
 
@@ -491,12 +504,21 @@ async fn run_cycle(
 
         match verdict {
             Ok(Verdict::Pass(reason)) => {
-                // validation passed: merge the task branch into the base branch
+                // validation passed: merge the task branch into the base
+                // branch and remove the worktree (ticket finalized)
                 if let Some(tb) = tb {
                     match git::merge_to_base(ctx, tb, ticket_id, &ticket.title).await {
                         Ok(notes) => {
                             for n in &notes {
                                 let _ = add_event(&state.db, ticket_id, "git", n);
+                            }
+                            {
+                                let conn = state.db.lock().unwrap();
+                                let _ = conn.execute(
+                                    "UPDATE tickets SET worktree_path = '', updated_at = ?1
+                                     WHERE id = ?2",
+                                    params![now(), ticket_id],
+                                );
                             }
                         }
                         Err(e) => {
@@ -527,7 +549,8 @@ async fn run_cycle(
                     )?;
                 }
                 if attempts > cfg.llm.max_retries as i64 {
-                    // give up: keep the work on the task branch, restore checkout
+                    // give up: keep the work committed on the task branch
+                    // and its worktree for manual recovery
                     if let Some(tb) = tb {
                         for note in git::restore(ctx, tb, ticket_id).await.unwrap_or_default() {
                             let _ = add_event(&state.db, ticket_id, "git", &note);
@@ -673,19 +696,19 @@ pub fn start_autoplay(state: &AppState, project_id: Option<i64>) {
     ap.active = true;
     ap.paused = false;
     ap.project_id = project_id;
-    ap.current_ticket = None;
+    ap.running_tickets.clear();
 }
 
-/// Pause autoplay and interrupt the current ticket immediately: the cycle
-/// restores the git state and puts the ticket back in To Do, so it can be
-/// resumed later (by this same mechanism or manually).
+/// Pause autoplay and interrupt the running tickets immediately: each cycle
+/// commits the pending work in its worktree and puts the ticket back in To
+/// Do, so it can be resumed later (by this same mechanism or manually).
 pub fn pause_autoplay(state: &AppState) {
     let current = {
         let mut ap = state.autoplay.lock().unwrap();
         ap.paused = true;
-        ap.current_ticket
+        ap.running_tickets.clone()
     };
-    if let Some(id) = current {
+    for id in current {
         cancel(state, id);
     }
 }
@@ -699,71 +722,89 @@ pub fn resume_autoplay(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Fully stop autoplay: interrupt the current ticket immediately (it goes
-/// back in To Do, so it can be resumed later) and deactivate the worker so
+/// Fully stop autoplay: interrupt the running tickets immediately (they go
+/// back in To Do, so they can be resumed later) and deactivate the worker so
 /// it picks up nothing new.
 pub fn stop_autoplay(state: &AppState) {
     let current = {
         let mut ap = state.autoplay.lock().unwrap();
         ap.active = false;
         ap.paused = false;
-        ap.current_ticket.take()
+        std::mem::take(&mut ap.running_tickets)
     };
-    if let Some(id) = current {
+    for id in current {
         cancel(state, id);
     }
 }
 
 /// Background worker: while autoplay is active and not paused, asks the LLM
-/// for the next To Do ticket, runs it to completion, and repeats. Pausing
-/// interrupts the running ticket; resuming lets the loop pick up again.
+/// for the next To Do ticket and dispatches it, keeping up to
+/// `max_concurrent_tasks` running. Pausing interrupts the running tickets;
+/// resuming lets the loop pick up again.
 pub fn spawn_autoplay_worker(state: AppState) {
     tokio::spawn(async move {
         loop {
-            let (active, paused, current) = {
+            let (active, paused) = {
                 let ap = state.autoplay.lock().unwrap();
-                (ap.active, ap.paused, ap.current_ticket)
+                (ap.active, ap.paused)
+            };
+
+            // drop tickets that finished since the last tick
+            let running_ids: Vec<i64> = {
+                let running = state.running.lock().unwrap();
+                let ids: Vec<i64> = running.keys().copied().collect();
+                let mut ap = state.autoplay.lock().unwrap();
+                ap.running_tickets.retain(|id| ids.contains(id));
+                ids
             };
 
             if active && !paused {
-                match select_next_ticket(&state).await {
-                    Ok(Some(id)) => {
-                        // stop/pause may have been pressed while the LLM was
-                        // choosing: leave the ticket in To Do and re-evaluate
-                        let skip = {
-                            let ap = state.autoplay.lock().unwrap();
-                            !ap.active || ap.paused
-                        };
-                        if skip {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                            continue;
+                let max = state.config.lock().unwrap().max_concurrent_tasks.max(1);
+                if running_ids.len() < max {
+                    match select_next_ticket(&state).await {
+                        Ok(Some(id)) => {
+                            // stop/pause may have been pressed while the LLM
+                            // was choosing: leave the ticket in To Do and
+                            // re-evaluate
+                            let skip = {
+                                let ap = state.autoplay.lock().unwrap();
+                                !ap.active || ap.paused
+                            };
+                            if skip || is_running(&state, id) {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                continue;
+                            }
+                            if let Err(e) = start_autoplay_ticket(&state, id) {
+                                eprintln!("[trellia] autoplay: ticket {id}: {e:#}");
+                                let detail = format!("{e:#}");
+                                let _ = set_status(&state.db, id, "failed", "error", &detail);
+                            } else {
+                                state.autoplay.lock().unwrap().running_tickets.push(id);
+                            }
                         }
-                        state.autoplay.lock().unwrap().current_ticket = Some(id);
-                        if let Err(e) = start_autoplay_ticket(&state, id) {
-                            eprintln!("[trellia] autoplay: ticket {id}: {e:#}");
-                            let detail = format!("{e:#}");
-                            let _ = set_status(&state.db, id, "failed", "error", &detail);
+                        Ok(None) => {
+                            // nothing left to pick; only switch autoplay off
+                            // when no dispatched ticket is still running
+                            if running_ids.is_empty() {
+                                eprintln!("[trellia] autoplay: nenhuma tarefa To Do disponível");
+                                let mut ap = state.autoplay.lock().unwrap();
+                                ap.active = false;
+                                ap.running_tickets.clear();
+                            }
                         }
-                        wait_for_idle(&state, id).await;
-                    }
-                    Ok(None) => {
-                        // nothing left to do: switch autoplay off
-                        eprintln!("[trellia] autoplay: nenhuma tarefa To Do disponível");
-                        let mut ap = state.autoplay.lock().unwrap();
-                        ap.active = false;
-                        ap.current_ticket = None;
-                    }
-                    Err(e) => {
-                        // LLM unavailable: stop instead of hammering the endpoint
-                        eprintln!("[trellia] autoplay: falha ao selecionar tarefa: {e:#}");
-                        let mut ap = state.autoplay.lock().unwrap();
-                        ap.active = false;
-                        ap.current_ticket = None;
+                        Err(e) => {
+                            // LLM unavailable: stop instead of hammering the endpoint
+                            eprintln!("[trellia] autoplay: falha ao selecionar tarefa: {e:#}");
+                            let mut ap = state.autoplay.lock().unwrap();
+                            ap.active = false;
+                            ap.running_tickets.clear();
+                        }
                     }
                 }
             } else if active && paused {
-                // keep interrupting the current ticket until it is gone
-                if let Some(id) = current {
+                // keep interrupting the running tickets until they are gone
+                let ids = state.autoplay.lock().unwrap().running_tickets.clone();
+                for id in ids {
                     if is_running(&state, id) {
                         cancel(&state, id);
                     }
@@ -783,23 +824,11 @@ fn start_autoplay_ticket(state: &AppState, id: i64) -> Result<()> {
     spawn_cycle(state.clone(), id)
 }
 
-async fn wait_for_idle(state: &AppState, ticket_id: i64) {
-    loop {
-        {
-            let running = state.running.lock().unwrap();
-            if !running.contains_key(&ticket_id) {
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
 /// Ask the LLM which To Do ticket to process next, based on content and
 /// dependencies. Falls back to the oldest ticket when the LLM is not
 /// configured or returns an unusable answer.
 async fn select_next_ticket(state: &AppState) -> Result<Option<i64>> {
-    let (candidates, done_titles): (Vec<TodoTicket>, Vec<String>) = {
+    let (mut candidates, done_titles): (Vec<TodoTicket>, Vec<String>) = {
         let conn = state.db.lock().unwrap();
         let project_filter = state.autoplay.lock().unwrap().project_id;
         let (sql, args): (&str, Vec<String>) = match project_filter {
@@ -836,6 +865,18 @@ async fn select_next_ticket(state: &AppState) -> Result<Option<i64>> {
         (candidates, done_titles)
     };
 
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    // never pick a ticket that is already running or already dispatched by
+    // the autoplay worker in this tick
+    let exclude: Vec<i64> = {
+        let running: Vec<i64> = state.running.lock().unwrap().keys().copied().collect();
+        let dispatched: Vec<i64> = state.autoplay.lock().unwrap().running_tickets.clone();
+        running.into_iter().chain(dispatched).collect()
+    };
+    candidates.retain(|t| !exclude.contains(&t.id));
     if candidates.is_empty() {
         return Ok(None);
     }
