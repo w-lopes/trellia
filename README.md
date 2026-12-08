@@ -7,19 +7,20 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 
 ## Funcionalidades
 
-- **Projetos**: Registre projetos com nome e caminho no filesystem
+- **Projetos**: Registre projetos com nome, caminho no filesystem e branch base opcional (para onde as tarefas são mescladas)
 - **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
 - **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code ou opencode) para programar a tarefa
 - **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
 - **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
+- **Autoplay**: Um worker em segundo plano pergunta a um LLM qual o próximo ticket To Do e o executa automaticamente, respeitando o limite de tarefas simultâneas (pode ser restrito a um projeto)
 - **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
-- **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo 3 tentativas)
+- **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo de `max_retries` tentativas, padrão: 3)
 - **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
 - **Configuração**: Configure harnesses, modelo LLM, endpoint OpenAI-compatible, e muito mais
 
 ## Requisitos
 
-- Rust 1.70+
+- Rust 1.80+ (MSRV do axum 0.8)
 - SQLite (bundled via rusqlite)
 - Um agente de codificação configurado (qwen ou opencode)
 - Um endpoint LLM OpenAI-compatible (llama.cpp, Ollama, etc.)
@@ -40,7 +41,7 @@ O binário estará em `target/release/trellia`.
 
 O servidor estará disponível em `http://localhost:9728`.
 
-Os dados são armazenados em `~/.config/trellia/`:
+Os dados são armazenados em `$XDG_CONFIG_HOME/trellia` (padrão: `~/.config/trellia/`):
 - `config.toml`: Configuração do servidor
 - `trellia.db`: Banco de dados SQLite
 - `worktrees/`: Worktrees git criados para as tarefas (`ticket-{id}`)
@@ -85,7 +86,7 @@ Configure agentes de codificação em `[harness.defs]`. O placeholder `{prompt}`
 ### LLM
 
 Configure o endpoint OpenAI-compatible para validação automática:
-- `base_url`: URL base (ex: `http://localhost:11434/v1` para llama.cpp)
+- `base_url`: URL base (ex: `http://localhost:11434/v1` para Ollama)
 - `model`: Modelo para validação (deixe vazio para usar o mesmo do agente)
 - `validate_model`: Modelo específico para validação (opcional)
 - `max_retries`: Número máximo de tentativas de correção (padrão: 3)
@@ -158,6 +159,7 @@ O worktree também é removido automaticamente quando a validação passa (ticke
 - `GET /api/config` - Obter configuração
 - `PUT /api/config` - Atualizar configuração
 - `GET /api/models` - Listar modelos disponíveis no endpoint LLM
+- `GET /api/fs/browse` - Listar subdiretórios de um caminho (usado pelo seletor de caminho dos projetos; padrão: home do usuário)
 
 ## Licença
 
