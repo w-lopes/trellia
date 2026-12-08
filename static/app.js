@@ -59,8 +59,50 @@ function fmtTime(iso) {
   });
 }
 
-function openModal(id) { $(id).hidden = false; }
-function closeModal(id) { $(id).hidden = true; }
+function openModal(id) { $(id).hidden = false; syncRoute(); }
+function closeModal(id) {
+  $(id).hidden = true;
+  if (id === "#modal-detail") state.detailTicketId = null;
+  syncRoute();
+}
+
+// ---------- routing (hash-based, survives refresh) ----------
+// hash format: #p/<projectId>/t/<ticketId>/config/worktrees (any subset, in order)
+
+function modalHash() {
+  const parts = [];
+  if (state.currentProjectId !== null) parts.push(`p/${state.currentProjectId}`);
+  if (!$("#modal-detail").hidden && state.detailTicketId !== null) {
+    parts.push(`t/${state.detailTicketId}`);
+  }
+  if (!$("#modal-settings").hidden) parts.push("config");
+  if (!$("#modal-worktrees").hidden) parts.push("worktrees");
+  return parts.length ? "#" + parts.join("/") : "";
+}
+
+function syncRoute() {
+  const h = modalHash();
+  if (location.hash === h) return;
+  const base = location.pathname + location.search;
+  history.replaceState(null, "", h ? base + h : base);
+}
+
+function parseRoute() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const route = { projectId: null, ticketId: null, settings: false, worktrees: false };
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === "p" && parts[i + 1] !== undefined) {
+      route.projectId = Number(parts[++i]);
+    } else if (parts[i] === "t" && parts[i + 1] !== undefined) {
+      route.ticketId = Number(parts[++i]);
+    } else if (parts[i] === "config") {
+      route.settings = true;
+    } else if (parts[i] === "worktrees") {
+      route.worktrees = true;
+    }
+  }
+  return route;
+}
 
 // ---------- projects ----------
 
@@ -104,6 +146,7 @@ function selectProject(id) {
   $("#btn-autoplay-project").hidden = !has;
   $("#board").style.display = has ? "flex" : "none";
   $("#empty-state").hidden = has;
+  syncRoute();
   if (has) loadBoard();
 }
 
@@ -346,8 +389,8 @@ $("#detail-cancel").addEventListener("click", async () => {
 });
 
 $("#detail-edit").addEventListener("click", async () => {
-  closeModal("#modal-detail");
   const t = state.tickets.find((x) => x.id === state.detailTicketId);
+  closeModal("#modal-detail");
   if (t) openTicketModal(t);
 });
 
@@ -696,12 +739,12 @@ $("#form-settings").addEventListener("submit", async (ev) => {
 
 $$("[data-close]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    btn.closest(".modal-backdrop").hidden = true;
+    closeModal("#" + btn.closest(".modal-backdrop").id);
   });
 });
 $$(".modal-backdrop").forEach((backdrop) => {
   backdrop.addEventListener("click", (ev) => {
-    if (ev.target === backdrop) backdrop.hidden = true;
+    if (ev.target === backdrop) closeModal("#" + backdrop.id);
   });
 });
 
@@ -716,7 +759,20 @@ function escapeHtml(s) {
 // ---------- init ----------
 
 setupDropZones();
-loadProjects().catch((e) => toast(e.message, true));
+
+const route = parseRoute();
+if (route.projectId !== null && !Number.isNaN(route.projectId)) {
+  state.currentProjectId = route.projectId;
+}
+loadProjects()
+  .then(() => {
+    if (route.ticketId !== null && !Number.isNaN(route.ticketId)) {
+      return openDetail(route.ticketId);
+    }
+  })
+  .catch((e) => toast(e.message, true));
+if (route.settings) $("#btn-settings").click();
+if (route.worktrees) $("#btn-worktrees").click();
 loadAutoplay();
 
 // poll board + autoplay status to reflect harness/validation progress
