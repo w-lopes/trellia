@@ -21,6 +21,9 @@ pub struct TicketBranch {
     pub original_branch: String,
     /// Set once the branch was merged into the base branch.
     pub merged: bool,
+    /// Set when prepare() stashed uncommitted changes; the cycle re-applies
+    /// them when it finishes.
+    pub stashed: bool,
 }
 
 struct GitOut {
@@ -185,9 +188,9 @@ async fn branch_exists(ctx: &GitContext, branch: &str) -> Result<bool> {
 
 /// Create (or reuse) the task branch for this ticket.
 ///
-/// The repo must be clean: uncommitted tracked changes would leak into the
-/// branch and can conflict with the agent's work (and with its own restore),
-/// so we refuse to start instead of stashing them automatically.
+/// Uncommitted tracked changes would leak into the branch and can conflict
+/// with the agent's work, so they are stashed automatically (tagged with
+/// `trellia-auto:{id}:`) and re-applied when the cycle finishes.
 pub async fn prepare(
     ctx: &GitContext,
     ticket_id: i64,
@@ -196,14 +199,81 @@ pub async fn prepare(
     if !ctx.is_repo {
         return Ok(None);
     }
+    let mut stashed = false;
     if is_dirty_tracked(ctx).await? {
-        anyhow::bail!(
-            "repo com alterações não commitadas; commit ou descarte-as antes de rodar a tarefa"
-        );
+        let marker = stash_marker(ticket_id);
+        let msg = format!("{marker} alterações pendentes antes da tarefa");
+        let o = ctx.run(&["stash", "push", "-m", &msg]).await?;
+        if !o.success {
+            anyhow::bail!("git stash falhou: {}", o.stderr.trim());
+        }
+        stashed = true;
     }
     let original_branch = current_branch(ctx).await?;
-    let tb = prepare_branch(ctx, ticket_id, title, &original_branch).await?;
+    let mut tb = prepare_branch(ctx, ticket_id, title, &original_branch).await?;
+    tb.stashed = stashed;
     Ok(Some(tb))
+}
+
+/// Message tag that identifies stashes created automatically for a ticket.
+fn stash_marker(ticket_id: i64) -> String {
+    format!("trellia-auto:{ticket_id}:")
+}
+
+/// Locate the stash entry created automatically for this ticket, if any.
+async fn stash_ref(ctx: &GitContext, ticket_id: i64) -> Result<Option<String>> {
+    let o = ctx.run(&["stash", "list", "--format=%gd %s"]).await?;
+    if !o.success {
+        anyhow::bail!("git stash list falhou: {}", o.stderr.trim());
+    }
+    let marker = stash_marker(ticket_id);
+    for line in o.stdout.lines() {
+        if let Some((gd, msg)) = line.split_once(' ') {
+            if msg.contains(&marker) {
+                return Ok(Some(gd.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Re-apply the changes stashed by prepare() once the cycle is over.
+///
+/// A conflict never leaves the repo dirty: the agent's work is already
+/// committed at this point, so the working tree is reset and the stash entry
+/// is kept for manual recovery (`git stash apply <ref>`).
+async fn restore_stashed(
+    ctx: &GitContext,
+    tb: &mut TicketBranch,
+    ticket_id: i64,
+    notes: &mut Vec<String>,
+) {
+    if !tb.stashed {
+        return;
+    }
+    tb.stashed = false;
+    let refname = match stash_ref(ctx, ticket_id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(e) => {
+            notes.push(format!("não foi possível localizar o stash automático: {e}"));
+            return;
+        }
+    };
+    match ctx.run(&["stash", "apply", &refname]).await {
+        Ok(a) if a.success => {
+            let _ = ctx.run(&["stash", "drop", &refname]).await;
+            notes.push("alterações pendentes restauradas do stash".into());
+        }
+        Ok(_) => {
+            let _ = ctx.run(&["reset", "--hard", "HEAD"]).await;
+            notes.push(format!(
+                "suas alterações pendentes conflitaram ao restaurar e continuam salvas no \
+                 stash ({refname}); recupere com: git stash apply {refname}"
+            ));
+        }
+        Err(e) => notes.push(format!("git stash apply falhou: {e}")),
+    }
 }
 
 async fn prepare_branch(
@@ -239,6 +309,7 @@ async fn prepare_branch(
         branch,
         original_branch: original_branch.to_string(),
         merged: false,
+        stashed: false,
     })
 }
 
@@ -321,6 +392,7 @@ pub async fn merge_to_base(
             first_line(&o.stderr)
         ));
         finish_restore(ctx, tb, &mut notes).await.ok();
+        restore_stashed(ctx, tb, ticket_id, &mut notes).await;
         return Ok(notes);
     }
     let o = ctx
@@ -337,7 +409,20 @@ pub async fn merge_to_base(
         let _ = ctx.run(&["merge", "--abort"]).await;
         // put the repo back where it was before reporting the conflict
         finish_restore(ctx, tb, &mut notes).await.ok();
-        anyhow::bail!("conflito de merge em {}: {detail}", ctx.base_branch);
+        let before = notes.len();
+        restore_stashed(ctx, tb, ticket_id, &mut notes).await;
+        // the caller only keeps the error message on failure, so fold the
+        // stash notes into it
+        let extra = notes[before..].join("; ");
+        anyhow::bail!(
+            "conflito de merge em {}: {detail}{}",
+            ctx.base_branch,
+            if extra.is_empty() {
+                String::new()
+            } else {
+                format!("; {extra}")
+            }
+        );
     }
     notes.push(format!("merge em {} ok", ctx.base_branch));
 
@@ -356,6 +441,7 @@ pub async fn merge_to_base(
 
     tb.merged = true;
     finish_restore(ctx, tb, &mut notes).await.ok();
+    restore_stashed(ctx, tb, ticket_id, &mut notes).await;
     Ok(notes)
 }
 
@@ -381,6 +467,7 @@ pub async fn restore(
         Err(e) => notes.push(format!("commit wip falhou: {e}")),
     }
     finish_restore(ctx, tb, &mut notes).await.ok();
+    restore_stashed(ctx, tb, ticket_id, &mut notes).await;
     Ok(notes)
 }
 
