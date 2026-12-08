@@ -1,60 +1,60 @@
 # Trellia
 
-Kanban board que despacha agentes de codificação (qwen code / opencode) com loop automático de validação.
+Kanban board that dispatches coding agents (qwen code / opencode) with an automatic validation loop.
 
 <img width="1917" height="941" alt="image" src="https://github.com/user-attachments/assets/de34b4dd-3a9d-45cb-8d7a-131dc9ac0bf3" />
 
 
-## Funcionalidades
+## Features
 
-- **Projetos**: Registre projetos com nome, caminho no filesystem e branch base opcional (para onde as tarefas são mescladas)
-- **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
-- **Id no card**: Cada card mostra o id do ticket antes do título (`#12`), facilitando a referência em conversas, logs e worktrees
-- **Datetime no card**: Cada card mostra a data e hora em que entrou na coluna atual (`dd/mm hh:mm`); bancos antigos são migrados automaticamente com backfill a partir da timeline
-- **Done/Failed só mostram os últimos 14 dias**: As colunas são ordenadas pela data de entrada no ticket (mais recentes primeiro) e tickets na coluna há mais de 14 dias ficam ocultos; o botão "mostrar todos (N)" no header revela os antigos (e "ocultar antigos" esconde de novo)
-- **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code, opencode ou claude code) para programar a tarefa
-- **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
-- **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
-- **Limite de WIP por projeto**: Cada projeto tem um `wip_limit` (padrão: 0 = sem limite); ao dar play em uma tarefa, o Trellia recusa se o projeto já atingiu o limite de tarefas em Doing. O contador da coluna Doing mostra `N/limite` em vermelho quando no limite
-- **Autoplay**: Um worker em segundo plano pergunta a um LLM qual o próximo ticket To Do e o executa automaticamente, respeitando o limite de tarefas simultâneas (pode ser restrito a um projeto)
-- **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
-- **Units na validação**: Regra global para todos os projetos — a validação sempre exige testes unitários (units) cobrindo o código entregue; os testes usam mocks e nunca fazem chamadas reais de APIs ou serviços
-- **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo de `max_retries` tentativas, padrão: 3)
-- **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
-- **i18n**: Interface em inglês (en-us, padrão) ou português brasileiro (pt-br), configurável pelo `config.toml` ou pela tela de Configurações
-- **Configuração**: Configure harnesses, modelo LLM, endpoint OpenAI-compatible, e muito mais
+- **Projects**: Register projects with a name, filesystem path, and optional base branch (where tickets are merged)
+- **Tickets**: Create tasks on the Kanban board (To do → Doing → Validating → Done/Failed)
+- **Id on card**: Each card shows the ticket id before the title (`#12`), making it easier to reference in conversations, logs, and worktrees
+- **Datetime on card**: Each card shows the date and time it entered the current column (`dd/mm hh:mm`); old databases are migrated automatically with backfill from the timeline
+- **Done/Failed show only the last 14 days**: The columns are ordered by the date the ticket entered (most recent first) and tickets older than 14 days in the column are hidden; the "show all (N)" button in the header reveals the old ones (and "hide old" hides them again)
+- **Coding agents**: When a ticket is moved to "Doing", an agent (qwen code, opencode, or claude code) is dispatched automatically to implement the task
+- **Per-task worktrees**: Each git ticket gets its own worktree in `~/.config/trellia/worktrees/`, allowing several tasks in parallel without touching the main working copy; the worktree is removed when the ticket is finalized (Done)
+- **Concurrent execution**: `max_concurrent_tasks` controls how many tasks run at the same time (default: 1)
+- **WIP limit per project**: Each project has a `wip_limit` (default: 0 = no limit); when you play a task, Trellia refuses if the project has already reached its limit of tasks in Doing. The Doing column counter shows `N/limit` in red when at the limit
+- **Autoplay**: A background worker asks an LLM which is the next To Do ticket and runs it automatically, respecting the limit of concurrent tasks (can be restricted to a single project)
+- **Automatic validation**: After the agent finishes, an LLM validates whether the task was completed correctly
+- **Units in validation**: Global rule for all projects — validation always requires unit tests (units) covering the delivered code; the tests use mocks and never make real calls to APIs or services
+- **Fix loop**: If validation fails, the ticket goes back to "Doing" with a fix prompt (up to `max_retries` attempts, default: 3)
+- **Timeline**: View the time spent in each stage and the full event history
+- **i18n**: Interface in English (en-us, default) or Brazilian Portuguese (pt-br), configurable via `config.toml` or the Settings screen
+- **Configuration**: Configure harnesses, LLM model, OpenAI-compatible endpoint, and much more
 
-## Requisitos
+## Requirements
 
-- Rust 1.80+ (MSRV do axum 0.8)
+- Rust 1.80+ (MSRV of axum 0.8)
 - SQLite (bundled via rusqlite)
-- Um agente de codificação configurado (qwen, opencode ou claude)
-- Um endpoint LLM OpenAI-compatible (llama.cpp, Ollama, etc.)
+- A configured coding agent (qwen, opencode, or claude)
+- An OpenAI-compatible LLM endpoint (llama.cpp, Ollama, etc.)
 
-## Instalação
+## Installation
 
 ```bash
 cargo build --release
 ```
 
-O binário estará em `target/release/trellia`.
+The binary will be at `target/release/trellia`.
 
-## Uso
+## Usage
 
 ```bash
 ./target/release/trellia
 ```
 
-O servidor estará disponível em `http://localhost:9728`.
+The server will be available at `http://localhost:9728`.
 
-Os dados são armazenados em `$XDG_CONFIG_HOME/trellia` (padrão: `~/.config/trellia/`):
-- `config.toml`: Configuração do servidor
-- `trellia.db`: Banco de dados SQLite
-- `worktrees/`: Worktrees git criados para as tarefas (`ticket-{id}`)
+Data is stored in `$XDG_CONFIG_HOME/trellia` (default: `~/.config/trellia/`):
+- `config.toml`: Server configuration
+- `trellia.db`: SQLite database
+- `worktrees/`: Git worktrees created for tasks (`ticket-{id}`)
 
-## Configuração
+## Configuration
 
-A configuração é salva em `~/.config/trellia/config.toml`:
+The configuration is saved in `~/.config/trellia/config.toml`:
 
 ```toml
 port = 9728
@@ -84,17 +84,17 @@ validate_model = ""
 max_retries = 3
 ```
 
-### Configuração geral
+### General configuration
 
-- `port`: Porta do servidor HTTP
-- `locale`: Idioma da interface (padrão: `en-us`); suportados: `en-us`, `pt-br`. Também pode ser alterado na tela de Configurações do app
-- `max_concurrent_tasks`: Número máximo de tarefas executadas simultaneamente pelo runner e pelo autoplay (padrão: 1, mínimo: 1)
+- `port`: HTTP server port
+- `locale`: Interface language (default: `en-us`); supported: `en-us`, `pt-br`. It can also be changed in the app's Settings screen
+- `max_concurrent_tasks`: Maximum number of tasks run simultaneously by the runner and by autoplay (default: 1, minimum: 1)
 
 ### Harnesses
 
-Configure agentes de codificação em `[harness.defs]`. O placeholder `{prompt}` será substituído pelo prompt da tarefa.
+Configure coding agents in `[harness.defs]`. The `{prompt}` placeholder is replaced by the task prompt.
 
-As definições padrão incluem `qwen`, `opencode` e `claude` (Claude Code no modo headless: `claude -p "{prompt}"`; use `--dangerously-skip-permissions` para execução autônoma sem confirmações). Instalações antigas podem adicionar o adapter do Claude Code ao `config.toml`:
+The default definitions include `qwen`, `opencode`, and `claude` (Claude Code in headless mode: `claude -p "{prompt}"`; use `--dangerously-skip-permissions` for autonomous execution without confirmations). Older installations can add the Claude Code adapter to `config.toml`:
 
 ```toml
 [harness.defs.claude]
@@ -104,30 +104,30 @@ args = ["-p", "{prompt}", "--dangerously-skip-permissions"]
 
 ### LLM
 
-Configure o endpoint OpenAI-compatible para validação automática:
-- `base_url`: URL base (ex: `http://localhost:11434/v1` para Ollama)
-- `model`: Modelo para validação (deixe vazio para usar o mesmo do agente)
-- `validate_model`: Modelo específico para validação (opcional)
-- `max_retries`: Número máximo de tentativas de correção (padrão: 3)
+Configure the OpenAI-compatible endpoint for automatic validation:
+- `base_url`: Base URL (e.g., `http://localhost:11434/v1` for Ollama)
+- `model`: Model for validation (leave empty to use the same one as the agent)
+- `validate_model`: Model specifically for validation (optional)
+- `max_retries`: Maximum number of fix attempts (default: 3)
 
-## Systemd (opcional)
+## Systemd (optional)
 
-Para manter o servidor sempre ativo como serviço de sistema:
+To keep the server always running as a system service:
 
-1. Configure o usuário e o caminho do binário no `.env`:
+1. Configure the user and the binary path in `.env`:
 
 ```bash
 cp .env.example .env
-# edite .env com seu usuário/grupo e o caminho do binário
+# edit .env with your user/group and the binary path
 ```
 
-2. Gere o arquivo de serviço a partir do template (`trellia.service.in`):
+2. Generate the service file from the template (`trellia.service.in`):
 
 ```bash
 ./render-service.sh
 ```
 
-3. Instale e ative:
+3. Install and enable:
 
 ```bash
 sudo cp trellia.service /etc/systemd/system/
@@ -138,49 +138,49 @@ sudo systemctl start trellia
 
 ## API
 
-### Projetos
+### Projects
 
-- `GET /api/projects` - Listar projetos
-- `POST /api/projects` - Criar projeto
-- `GET /api/projects/{id}` - Obter projeto
-- `PUT /api/projects/{id}` - Atualizar projeto
-- `DELETE /api/projects/{id}` - Deletar projeto
-- `GET /api/projects/{id}/board` - Listar tickets do projeto
+- `GET /api/projects` - List projects
+- `POST /api/projects` - Create project
+- `GET /api/projects/{id}` - Get project
+- `PUT /api/projects/{id}` - Update project
+- `DELETE /api/projects/{id}` - Delete project
+- `GET /api/projects/{id}/board` - List project tickets
 
 ### Tickets
 
-- `POST /api/tickets` - Criar ticket
-- `GET /api/tickets/{id}` - Obter ticket
-- `PUT /api/tickets/{id}` - Atualizar ticket
-- `DELETE /api/tickets/{id}` - Deletar ticket
-- `GET /api/tickets/{id}/detail` - Detalhes com timeline e runs
-- `POST /api/tickets/{id}/move` - Mover ticket (dispara agente se mover para "doing")
-- `POST /api/tickets/{id}/play` - Executar ticket (mesmo que mover para "doing"; respeita `max_concurrent_tasks`)
-- `POST /api/tickets/{id}/cancel` - Interromper a execução (o ticket volta para To Do; o worktree é preservado)
+- `POST /api/tickets` - Create ticket
+- `GET /api/tickets/{id}` - Get ticket
+- `PUT /api/tickets/{id}` - Update ticket
+- `DELETE /api/tickets/{id}` - Delete ticket
+- `GET /api/tickets/{id}/detail` - Details with timeline and runs
+- `POST /api/tickets/{id}/move` - Move ticket (dispatches agent when moving to "doing")
+- `POST /api/tickets/{id}/play` - Run ticket (same as moving to "doing"; respects `max_concurrent_tasks`)
+- `POST /api/tickets/{id}/cancel` - Interrupt execution (the ticket goes back to To Do; the worktree is preserved)
 
 ### Worktrees
 
-- `GET /api/worktrees` - Listar os worktrees criados para tickets, com status do card
-- `DELETE /api/tickets/{id}/worktree` - Remover o worktree da tarefa (a branch de trabalho é mantida; falha se a tarefa estiver em execução)
+- `GET /api/worktrees` - List the worktrees created for tickets, with card status
+- `DELETE /api/tickets/{id}/worktree` - Remove the task's worktree (the working branch is kept; fails if the task is running)
 
-O worktree também é removido automaticamente quando a validação passa (ticket finalizado em Done) e quando o ticket é excluído. Projetos sem repositório git não criam worktrees.
+The worktree is also removed automatically when validation passes (ticket finalized in Done) and when the ticket is deleted. Projects without a git repository do not create worktrees.
 
 ### Autoplay
 
-- `GET /api/autoplay` - Status do autoplay (inclui `running_tickets`)
-- `POST /api/autoplay/start` - Iniciar autoplay (opcional: `{ "project_id": N }` para restringir a um projeto)
-- `POST /api/autoplay/pause` - Pausar (interrompe as tarefas em execução)
-- `POST /api/autoplay/resume` - Retomar
-- `POST /api/autoplay/stop` - Parar (interrompe as tarefas em execução, que voltam para To Do)
+- `GET /api/autoplay` - Autoplay status (includes `running_tickets`)
+- `POST /api/autoplay/start` - Start autoplay (optional: `{ "project_id": N }` to restrict to a single project)
+- `POST /api/autoplay/pause` - Pause (interrupts running tasks)
+- `POST /api/autoplay/resume` - Resume
+- `POST /api/autoplay/stop` - Stop (interrupts running tasks, which go back to To Do)
 
-### Configuração
+### Configuration
 
-- `GET /api/config` - Obter configuração
-- `PUT /api/config` - Atualizar configuração
-- `GET /api/locale` - Idioma ativo da interface (`{ "locale": "en-us" }`)
-- `GET /api/models` - Listar modelos disponíveis no endpoint LLM
-- `GET /api/fs/browse` - Listar subdiretórios de um caminho (usado pelo seletor de caminho dos projetos; padrão: home do usuário)
+- `GET /api/config` - Get configuration
+- `PUT /api/config` - Update configuration
+- `GET /api/locale` - Active interface language (`{ "locale": "en-us" }`)
+- `GET /api/models` - List models available on the LLM endpoint
+- `GET /api/fs/browse` - List subdirectories of a path (used by the project path picker; default: user home)
 
-## Licença
+## License
 
 MIT
