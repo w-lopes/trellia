@@ -4,9 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=wlopes
-Group=wlopes
-ExecStart=/mnt/wsl/PHYSICALDRIVE1p1/Projects/Trellia/target/release/trellia
+User=@TRELLIA_USER@
+Group=@TRELLIA_GROUP@
+ExecStart=@TRELLIA_BIN@
 Restart=always
 RestartSec=3
 
