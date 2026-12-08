@@ -165,6 +165,7 @@ function renderCard(t) {
         await api(`/api/tickets/${t.id}/play`, "POST");
         toast("Tarefa enviada para o harness");
         loadBoard();
+        loadProjects();
       } catch (e) {
         toast(e.message, true);
       }
@@ -179,6 +180,7 @@ function renderCard(t) {
         await api(`/api/tickets/${t.id}/cancel`, "POST");
         toast("Execução interrompida; a tarefa voltou para To Do");
         loadBoard();
+        loadProjects();
         loadAutoplay();
       } catch (e) {
         toast(e.message, true);
@@ -220,9 +222,11 @@ function setupDropZones() {
           await api(`/api/tickets/${id}/move`, "POST", { status });
         }
         loadBoard();
+        loadProjects();
       } catch (e) {
         toast(e.message, true);
         loadBoard();
+        loadProjects();
       }
     });
   });
@@ -328,6 +332,7 @@ $("#detail-play").addEventListener("click", async () => {
     closeModal("#modal-detail");
     toast("Tarefa enviada para o harness");
     loadBoard();
+    loadProjects();
   } catch (e) {
     toast(e.message, true);
   }
@@ -339,6 +344,7 @@ $("#detail-cancel").addEventListener("click", async () => {
     closeModal("#modal-detail");
     toast("Execução interrompida; a tarefa voltou para To Do");
     loadBoard();
+    loadProjects();
     loadAutoplay();
   } catch (e) {
     toast(e.message, true);
@@ -722,6 +728,8 @@ loadAutoplay();
 // poll board + autoplay status to reflect harness/validation progress
 setInterval(() => {
   loadAutoplay();
+  // keep the sidebar counters in sync with harness-driven status changes
+  loadProjects().catch(() => {});
   if (state.currentProjectId !== null && $("#modal-detail").hidden) {
     loadBoard();
   }
