@@ -141,8 +141,8 @@ function renderCard(t) {
     badges.push(`<span class="badge badge-attempts">tentativa ${t.attempts + (t.status === "failed" ? 0 : 1)}/3</span>`);
   }
   if (t.status === "doing" || t.status === "validating") {
-    const totalSecs = Object.values(t.durations).reduce((a, b) => a + b, 0);
-    badges.push(`<span class="badge badge-time">⏱ ${fmtDuration(totalSecs)}</span>`);
+    const workSecs = (t.durations.doing || 0) + (t.durations.validating || 0);
+    badges.push(`<span class="badge badge-time" title="tempo em Doing + Validating">⏱ ${fmtDuration(workSecs)}</span>`);
   }
   if (t.branch) {
     badges.push(`<span class="badge badge-branch" title="${escapeHtml(t.branch)}">⎇ ${escapeHtml(t.branch)}</span>`);
