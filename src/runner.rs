@@ -382,13 +382,9 @@ async fn run_cycle(
             *handle.child.lock().unwrap() = Some(child);
         }
 
-        let timeout = Duration::from_secs(cfg.harness.timeout_secs);
-        let deadline = tokio::time::Instant::now() + timeout;
-
         enum Outcome {
             Exited(std::process::ExitStatus),
             Cancelled,
-            TimedOut,
             ExecErr(String),
         }
 
@@ -396,10 +392,6 @@ async fn run_cycle(
             if cancelled(&state, ticket_id) {
                 kill_child(&state, ticket_id);
                 break Outcome::Cancelled;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                kill_child(&state, ticket_id);
-                break Outcome::TimedOut;
             }
             let poll = {
                 let running = state.running.lock().unwrap();
@@ -453,15 +445,6 @@ async fn run_cycle(
                 }
                 (text, None, "cancelled")
             }
-            Outcome::TimedOut => (
-                format!(
-                    "timeout após {}s\n{}",
-                    cfg.harness.timeout_secs,
-                    String::from_utf8_lossy(&stdout)
-                ),
-                None,
-                "timeout",
-            ),
             Outcome::ExecErr(msg) => (msg, None, "error"),
         };
 

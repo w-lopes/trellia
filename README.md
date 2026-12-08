@@ -56,7 +56,6 @@ max_concurrent_tasks = 1
 
 [harness]
 default = "qwen"
-timeout_secs = 1800
 
 [harness.defs.qwen]
 command = "qwen"
