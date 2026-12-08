@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en-US">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -11,83 +11,83 @@
     <div class="brand">
       <span class="brand-logo">◧</span> Trellia
     </div>
-    <div class="sidebar-label">Projetos</div>
+    <div class="sidebar-label" data-i18n="sidebar.projects">Projects</div>
     <ul id="project-list"></ul>
     <div class="sidebar-actions">
-      <button id="btn-add-project" class="btn btn-ghost">+ Projeto</button>
-      <button id="btn-autoplay" class="btn btn-ghost" title="O LLM escolhe e executa as tarefas To Do automaticamente, respeitando o limite de tarefas simultâneas">▶▶ Autoplay</button>
-      <button id="btn-autoplay-stop" class="btn btn-danger-ghost" hidden title="Interrompe a tarefa atual (volta para To Do) e desativa o autoplay">⏹ Parar autoplay</button>
+      <button id="btn-add-project" class="btn btn-ghost" data-i18n="btn.addProject">+ Project</button>
+      <button id="btn-autoplay" class="btn btn-ghost" data-i18n="btn.autoplay" data-i18n-title="btn.autoplay.title" title="The LLM picks and runs To Do tasks automatically, respecting the concurrent task limit">▶▶ Autoplay</button>
+      <button id="btn-autoplay-stop" class="btn btn-danger-ghost" hidden data-i18n="btn.autoplayStop" data-i18n-title="btn.autoplayStop.title" title="Interrupts the current task (back to To Do) and disables autoplay">⏹ Stop autoplay</button>
       <div id="autoplay-status" class="autoplay-status" hidden></div>
-      <button id="btn-worktrees" class="btn btn-ghost" title="Ver e remover os worktrees criados pelas tarefas">🌳 Worktrees</button>
-      <button id="btn-settings" class="btn btn-ghost">⚙ Configurações</button>
+      <button id="btn-worktrees" class="btn btn-ghost" data-i18n="btn.worktrees" data-i18n-title="btn.worktrees.title" title="View and remove the worktrees created by tasks">🌳 Worktrees</button>
+      <button id="btn-settings" class="btn btn-ghost" data-i18n="btn.settings">⚙ Settings</button>
     </div>
   </aside>
 
   <main id="main">
     <header id="main-header">
       <div>
-        <h1 id="project-title">Selecione um projeto</h1>
+        <h1 id="project-title" data-i18n="project.select">Select a project</h1>
         <div id="project-meta" class="muted"></div>
       </div>
       <div class="header-actions">
-        <button id="btn-edit-project" class="btn btn-ghost" hidden>✎ Editar projeto</button>
-        <button id="btn-delete-project" class="btn btn-danger-ghost" hidden>🗑 Excluir</button>
-        <button id="btn-autoplay-project" class="btn btn-ghost" hidden title="Executa as tarefas To Do deste projeto em sequência, escolhidas pelo LLM">▶▶ Autoplay projeto</button>
-        <button id="btn-add-ticket" class="btn btn-primary" hidden>+ Tarefa</button>
+        <button id="btn-edit-project" class="btn btn-ghost" hidden data-i18n="project.edit">✎ Edit project</button>
+        <button id="btn-delete-project" class="btn btn-danger-ghost" hidden data-i18n="project.delete">🗑 Delete</button>
+        <button id="btn-autoplay-project" class="btn btn-ghost" hidden data-i18n="project.autoplay" data-i18n-title="project.autoplay.title" title="Runs this project's To Do tasks in sequence, chosen by the LLM">▶▶ Project autoplay</button>
+        <button id="btn-add-ticket" class="btn btn-primary" hidden data-i18n="ticket.add">+ Task</button>
       </div>
     </header>
 
     <div id="board" class="board">
       <div class="column" data-status="todo">
-        <div class="column-header"><span class="dot dot-todo"></span> To Do <span class="count" data-count="todo"></span></div>
+        <div class="column-header"><span class="dot dot-todo"></span> <span data-i18n="col.todo">To Do</span> <span class="count" data-count="todo"></span></div>
         <div class="column-body" data-drop="todo"></div>
       </div>
       <div class="column" data-status="doing">
-        <div class="column-header"><span class="dot dot-doing"></span> Doing <span class="count" data-count="doing"></span></div>
+        <div class="column-header"><span class="dot dot-doing"></span> <span data-i18n="col.doing">Doing</span> <span class="count" data-count="doing"></span></div>
         <div class="column-body" data-drop="doing"></div>
       </div>
       <div class="column" data-status="validating">
-        <div class="column-header"><span class="dot dot-validating"></span> Validating <span class="count" data-count="validating"></span></div>
+        <div class="column-header"><span class="dot dot-validating"></span> <span data-i18n="col.validating">Validating</span> <span class="count" data-count="validating"></span></div>
         <div class="column-body" data-drop="validating"></div>
       </div>
       <div class="column" data-status="done">
-        <div class="column-header"><span class="dot dot-done"></span> Done <button class="col-toggle" data-toggle="done" hidden></button> <span class="count" data-count="done"></span></div>
+        <div class="column-header"><span class="dot dot-done"></span> <span data-i18n="col.done">Done</span> <button class="col-toggle" data-toggle="done" hidden></button> <span class="count" data-count="done"></span></div>
         <div class="column-body" data-drop="done"></div>
       </div>
       <div class="column" data-status="failed">
-        <div class="column-header"><span class="dot dot-failed"></span> Failed <button class="col-toggle" data-toggle="failed" hidden></button> <span class="count" data-count="failed"></span></div>
+        <div class="column-header"><span class="dot dot-failed"></span> <span data-i18n="col.failed">Failed</span> <button class="col-toggle" data-toggle="failed" hidden></button> <span class="count" data-count="failed"></span></div>
         <div class="column-body" data-drop="failed"></div>
       </div>
     </div>
-    <div id="empty-state" class="empty-state" hidden>
-      Cadastre um projeto na barra lateral para começar.
+    <div id="empty-state" class="empty-state" hidden data-i18n="empty.state">
+      Register a project in the sidebar to get started.
     </div>
   </main>
 
   <!-- Modal: projeto -->
   <div class="modal-backdrop" id="modal-project" hidden>
     <div class="modal">
-      <h2 id="modal-project-title">Novo projeto</h2>
+      <h2 id="modal-project-title" data-i18n="modal.project.new">New project</h2>
       <form id="form-project">
         <input type="hidden" name="id">
-        <label>Nome
-          <input type="text" name="name" required placeholder="Meu projeto">
+        <label><span data-i18n="project.field.name">Name</span>
+          <input type="text" name="name" required data-i18n-placeholder="project.field.name.placeholder" placeholder="My project">
         </label>
-        <label>Path do repositório
+        <label><span data-i18n="project.field.path">Repository path</span>
           <span class="inline-field">
-            <input type="text" name="path" required placeholder="/home/user/Projects/meu-app">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-browse-path" title="Navegar nos diretórios">📁</button>
+            <input type="text" name="path" required data-i18n-placeholder="project.field.path.placeholder" placeholder="/home/user/Projects/my-app">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-browse-path" data-i18n-title="project.field.path.browse" title="Browse directories">📁</button>
           </span>
         </label>
-        <label>Branch base <span class="muted">(opcional)</span>
+        <label><span data-i18n="project.field.baseBranch">Base branch</span> <span class="muted" data-i18n="common.optional">(optional)</span>
           <input type="text" name="base_branch" placeholder="main">
         </label>
-        <label>Limite WIP <span class="muted">(máx. de tarefas em Doing; 0 = sem limite)</span>
+        <label><span data-i18n="project.field.wip">WIP limit</span> <span class="muted" data-i18n="project.field.wip.hint">(max tasks in Doing; 0 = no limit)</span>
           <input type="number" name="wip_limit" min="0" step="1" value="0">
         </label>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-          <button type="submit" class="btn btn-primary">Salvar</button>
+          <button type="button" class="btn btn-ghost" data-close data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="common.save">Save</button>
         </div>
       </form>
     </div>
@@ -96,18 +96,18 @@
   <!-- Modal: tarefa -->
   <div class="modal-backdrop" id="modal-ticket" hidden>
     <div class="modal">
-      <h2 id="modal-ticket-title">Nova tarefa</h2>
+      <h2 id="modal-ticket-title" data-i18n="modal.ticket.new">New task</h2>
       <form id="form-ticket">
         <input type="hidden" name="id">
-        <label>Título
-          <input type="text" name="title" required placeholder="Ex.: Adicionar autenticação JWT">
+        <label><span data-i18n="ticket.field.title">Title</span>
+          <input type="text" name="title" required data-i18n-placeholder="ticket.field.title.placeholder" placeholder="e.g. Add JWT authentication">
         </label>
-        <label>Descrição <span class="muted">(prompt para o agente)</span>
-          <textarea name="description" rows="8" placeholder="Descreva a tarefa em detalhes. O agente receberá este texto como instrução."></textarea>
+        <label><span data-i18n="ticket.field.description">Description</span> <span class="muted" data-i18n="ticket.field.description.hint">(prompt for the agent)</span>
+          <textarea name="description" rows="8" data-i18n-placeholder="ticket.field.description.placeholder" placeholder="Describe the task in detail. The agent will receive this text as instruction."></textarea>
         </label>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-          <button type="submit" class="btn btn-primary">Salvar</button>
+          <button type="button" class="btn btn-ghost" data-close data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="common.save">Save</button>
         </div>
       </form>
     </div>
@@ -122,16 +122,16 @@
       </div>
       <div id="detail-description" class="detail-description"></div>
       <div id="detail-durations" class="detail-durations"></div>
-      <h3>Execuções</h3>
+      <h3 data-i18n="detail.runs">Runs</h3>
       <div id="detail-runs"></div>
-      <h3>Linha do tempo</h3>
+      <h3 data-i18n="detail.timeline">Timeline</h3>
       <ul id="detail-events" class="timeline"></ul>
       <div class="modal-actions">
-        <button type="button" class="btn btn-danger-ghost" id="detail-delete">Excluir tarefa</button>
+        <button type="button" class="btn btn-danger-ghost" id="detail-delete" data-i18n="detail.delete">Delete task</button>
         <span class="spacer"></span>
-        <button type="button" class="btn btn-danger-ghost" id="detail-cancel" hidden>⏹ Interromper</button>
-        <button type="button" class="btn btn-ghost" id="detail-edit">Editar</button>
-        <button type="button" class="btn btn-primary" id="detail-play">▶ Play</button>
+        <button type="button" class="btn btn-danger-ghost" id="detail-cancel" hidden data-i18n="detail.cancel">⏹ Interrupt</button>
+        <button type="button" class="btn btn-ghost" id="detail-edit" data-i18n="detail.edit">Edit</button>
+        <button type="button" class="btn btn-primary" id="detail-play" data-i18n="detail.play">▶ Play</button>
       </div>
     </div>
   </div>
@@ -139,52 +139,63 @@
   <!-- Modal: configurações -->
   <div class="modal-backdrop" id="modal-settings" hidden>
     <div class="modal modal-wide">
-      <h2>Configurações</h2>
+      <h2 data-i18n="settings.title">Settings</h2>
       <form id="form-settings">
         <fieldset>
-          <legend>Harness</legend>
+          <legend data-i18n="settings.interface">Interface</legend>
           <div class="form-row">
-            <label>Harness padrão
+            <label><span data-i18n="settings.locale">Language</span>
+              <select name="locale" id="settings-locale">
+                <option value="en-us">English</option>
+                <option value="pt-br">Português (BR)</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend data-i18n="settings.harness">Harness</legend>
+          <div class="form-row">
+            <label><span data-i18n="settings.harnessDefault">Default harness</span>
               <select name="harness_default" id="settings-harness"></select>
             </label>
           </div>
           <div class="form-row">
-            <label>Máx. tarefas simultâneas
+            <label><span data-i18n="settings.maxConcurrent">Max concurrent tasks</span>
               <input type="number" name="max_concurrent_tasks" min="1" required>
             </label>
-            <span class="muted">quantas tarefas o runner executa ao mesmo tempo</span>
+            <span class="muted" data-i18n="settings.maxConcurrent.hint">how many tasks the runner executes at the same time</span>
           </div>
         </fieldset>
         <fieldset>
-          <legend>LLM (OpenAI-compatible / llama.cpp)</legend>
+          <legend data-i18n="settings.llm">LLM (OpenAI-compatible / llama.cpp)</legend>
           <div class="form-row">
-            <label>Base URL
+            <label><span data-i18n="settings.baseUrl">Base URL</span>
               <input type="text" name="llm_base_url" placeholder="http://localhost:11434/v1">
             </label>
-            <label>API key <span class="muted">(opcional)</span>
+            <label><span data-i18n="settings.apiKey">API key</span> <span class="muted" data-i18n="common.optional">(optional)</span>
               <input type="password" name="llm_api_key">
             </label>
           </div>
           <div class="form-row">
-            <label>Modelo (codificação)
+            <label><span data-i18n="settings.model">Model (coding)</span>
               <span class="inline-field">
                 <select name="llm_model" id="settings-model"></select>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-load-models">Listar modelos</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-load-models" data-i18n="settings.listModels">List models</button>
               </span>
             </label>
-            <label>Modelo (validação) <span class="muted">(vazio = mesmo)</span>
+            <label><span data-i18n="settings.validateModel">Model (validation)</span> <span class="muted" data-i18n="settings.validateModel.hint">(empty = same)</span>
               <select name="llm_validate_model" id="settings-validate-model"></select>
             </label>
           </div>
           <div class="form-row">
-            <label>Máx. tentativas de correção
+            <label><span data-i18n="settings.maxRetries">Max fix retries</span>
               <input type="number" name="llm_max_retries" min="1" max="10" required>
             </label>
           </div>
         </fieldset>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-          <button type="submit" class="btn btn-primary">Salvar</button>
+          <button type="button" class="btn btn-ghost" data-close data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="common.save">Save</button>
         </div>
       </form>
     </div>
@@ -193,10 +204,10 @@
   <!-- Modal: worktrees -->
   <div class="modal-backdrop" id="modal-worktrees" hidden>
     <div class="modal modal-wide">
-      <h2>Worktrees ativos</h2>
+      <h2 data-i18n="worktrees.title">Active worktrees</h2>
       <div id="worktree-list" class="worktree-list"></div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" data-close>Fechar</button>
+        <button type="button" class="btn btn-ghost" data-close data-i18n="common.close">Close</button>
       </div>
     </div>
   </div>
@@ -204,12 +215,12 @@
   <!-- Modal: navegador de diretórios -->
   <div class="modal-backdrop" id="modal-fs" hidden>
     <div class="modal">
-      <h2>Selecionar diretório</h2>
+      <h2 data-i18n="fs.title">Select directory</h2>
       <div class="fs-current" id="fs-current"></div>
       <div class="fs-list" id="fs-list"></div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-        <button type="button" class="btn btn-primary" id="fs-select">Selecionar este diretório</button>
+        <button type="button" class="btn btn-ghost" data-close data-i18n="common.cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="fs-select" data-i18n="fs.select">Select this directory</button>
       </div>
     </div>
   </div>
@@ -217,16 +228,16 @@
   <!-- Modal: human gate (pergunta do agente ao usuário) -->
   <div class="modal-backdrop" id="modal-question" hidden>
     <div class="modal">
-      <h2>❓ A tarefa precisa da sua decisão</h2>
+      <h2 data-i18n="questions.title">❓ The task needs your decision</h2>
       <div id="question-ticket" class="muted"></div>
       <div id="question-text" class="question-text"></div>
       <div id="question-options" class="question-options"></div>
-      <label>Resposta livre
-        <textarea id="question-answer" rows="3" placeholder="Ou escreva sua resposta…"></textarea>
+      <label><span data-i18n="questions.freeAnswer">Free answer</span>
+        <textarea id="question-answer" rows="3" data-i18n-placeholder="questions.freeAnswer.placeholder" placeholder="Or write your answer…"></textarea>
       </label>
       <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" id="question-later">Responder depois</button>
-        <button type="button" class="btn btn-primary" id="question-submit">Responder</button>
+        <button type="button" class="btn btn-ghost" id="question-later" data-i18n="questions.later">Answer later</button>
+        <button type="button" class="btn btn-primary" id="question-submit" data-i18n="questions.answer">Answer</button>
       </div>
     </div>
   </div>
