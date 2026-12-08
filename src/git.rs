@@ -92,7 +92,14 @@ pub async fn detect(path: &str, configured_base: &str) -> GitContext {
 }
 
 /// Resolve the branch to merge back into: the configured one if it exists,
-/// otherwise origin/HEAD, otherwise the current branch, otherwise "main".
+/// otherwise origin/HEAD, otherwise a common default (main/master), otherwise
+/// the current branch — unless it is a Trellia ticket branch.
+///
+/// The current-branch fallback must skip ticket branches: a cycle interrupted
+/// mid-validation leaves HEAD on the ticket branch, and resolving the base to
+/// it would merge later tickets into that branch instead of the real base.
+/// That is exactly what happened with tickets 16/18/19 landing on
+/// trellia/ticket-15-navegacao instead of main.
 async fn resolve_base(path: &str, configured: &str) -> String {
     let configured = configured.trim();
     if !configured.is_empty()
@@ -115,15 +122,32 @@ async fn resolve_base(path: &str, configured: &str) -> String {
             }
         }
     }
+    for candidate in ["main", "master"] {
+        if branch_ref_exists(path, candidate).await {
+            return candidate.to_string();
+        }
+    }
     if let Some(o) = run(path, &["rev-parse", "--abbrev-ref", "HEAD"]).await.ok() {
         if o.success {
             let b = o.stdout.trim();
-            if !b.is_empty() && b != "HEAD" {
+            if !b.is_empty() && b != "HEAD" && !is_ticket_branch(b) {
                 return b.to_string();
             }
         }
     }
     "main".to_string()
+}
+
+/// True for branches Trellia creates for a ticket (`trellia/ticket-...`).
+fn is_ticket_branch(branch: &str) -> bool {
+    branch.starts_with("trellia/ticket-")
+}
+
+async fn branch_ref_exists(path: &str, branch: &str) -> bool {
+    run(path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .await
+        .map(|o| o.success)
+        .unwrap_or(false)
 }
 
 /// Deterministic branch name for a ticket: `trellia/ticket-{id}-{slug}`.
