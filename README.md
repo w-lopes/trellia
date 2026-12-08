@@ -12,6 +12,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 - **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code, opencode ou claude code) para programar a tarefa
 - **Worktrees por tarefa**: Cada ticket git recebe seu próprio worktree em `~/.config/trellia/worktrees/`, permitindo várias tarefas em paralelo sem tocar na cópia de trabalho principal; o worktree é removido quando o ticket é finalizado (Done)
 - **Execução concorrente**: `max_concurrent_tasks` controla quantas tarefas rodam ao mesmo tempo (padrão: 1)
+- **Limite de WIP por projeto**: Cada projeto tem um `wip_limit` (padrão: 0 = sem limite); ao dar play em uma tarefa, o Trellia recusa se o projeto já atingiu o limite de tarefas em Doing. O contador da coluna Doing mostra `N/limite` em vermelho quando no limite
 - **Autoplay**: Um worker em segundo plano pergunta a um LLM qual o próximo ticket To Do e o executa automaticamente, respeitando o limite de tarefas simultâneas (pode ser restrito a um projeto)
 - **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
 - **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo de `max_retries` tentativas, padrão: 3)

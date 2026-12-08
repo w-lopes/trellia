@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS projects (
     path TEXT NOT NULL,
     base_branch TEXT NOT NULL DEFAULT '',
     default_harness TEXT NOT NULL DEFAULT '',
+    wip_limit INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -98,6 +99,17 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !cols.iter().any(|c| c == "worktree_path") {
         conn.execute(
             "ALTER TABLE tickets ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    let pcols: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    if !pcols.iter().any(|c| c == "wip_limit") {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN wip_limit INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
