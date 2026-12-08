@@ -18,6 +18,7 @@ Kanban board que despacha agentes de codificação (qwen code / opencode) com lo
 - **Limite de WIP por projeto**: Cada projeto tem um `wip_limit` (padrão: 0 = sem limite); ao dar play em uma tarefa, o Trellia recusa se o projeto já atingiu o limite de tarefas em Doing. O contador da coluna Doing mostra `N/limite` em vermelho quando no limite
 - **Autoplay**: Um worker em segundo plano pergunta a um LLM qual o próximo ticket To Do e o executa automaticamente, respeitando o limite de tarefas simultâneas (pode ser restrito a um projeto)
 - **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
+- **Units na validação**: Regra global para todos os projetos — a validação sempre exige testes unitários (units) cobrindo o código entregue; os testes usam mocks e nunca fazem chamadas reais de APIs ou serviços
 - **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo de `max_retries` tentativas, padrão: 3)
 - **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
 - **i18n**: Interface em inglês (en-us, padrão) ou português brasileiro (pt-br), configurável pelo `config.toml` ou pela tela de Configurações
