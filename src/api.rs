@@ -73,7 +73,8 @@ pub async fn list_projects(State(state): State<AppState>) -> ApiResult<Json<Vec<
     let mut stmt = conn
         .prepare(
             "SELECT p.id, p.name, p.path, p.base_branch, p.created_at,
-                    (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id)
+                    (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id
+                       AND t.status IN ('todo', 'doing', 'validating'))
              FROM projects p ORDER BY p.name",
         )
         .map_err(ApiError::from)?;
@@ -132,7 +133,8 @@ pub async fn get_project(
     let p = conn
         .query_row(
             "SELECT p.id, p.name, p.path, p.base_branch, p.created_at,
-                    (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id)
+                    (SELECT COUNT(*) FROM tickets t WHERE t.project_id = p.id
+                       AND t.status IN ('todo', 'doing', 'validating'))
              FROM projects p WHERE p.id = ?1",
             params![id],
             |r| {
