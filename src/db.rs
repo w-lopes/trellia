@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_feedback TEXT NOT NULL DEFAULT '',
     branch TEXT NOT NULL DEFAULT '',
+    worktree_path TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -77,6 +78,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !cols.iter().any(|c| c == "branch") {
         conn.execute(
             "ALTER TABLE tickets ADD COLUMN branch TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "worktree_path") {
+        conn.execute(
+            "ALTER TABLE tickets ADD COLUMN worktree_path TEXT NOT NULL DEFAULT ''",
             [],
         )?;
     }

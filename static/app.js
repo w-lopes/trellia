@@ -457,9 +457,10 @@ function renderAutoplay() {
     btn.textContent = "⏸ Pausar autoplay";
     status.hidden = false;
     status.className = "autoplay-status running";
-    status.textContent = ap.current_ticket
-      ? `🤖 rodando tarefa #${ap.current_ticket}`
-      : "🤖 escolhendo próxima tarefa…";
+    const running = ap.running_tickets || [];
+    status.textContent = running.length
+      ? `🤖 rodando ${running.length} tarefa(s): ${running.map((id) => `#${id}`).join(", ")}`
+      : "🤖 escolhendo próximas tarefas…";
   }
 }
 
@@ -474,7 +475,7 @@ $("#btn-autoplay").addEventListener("click", async () => {
       toast("Autoplay retomado");
     } else {
       state.autoplay = await api("/api/autoplay/pause", "POST");
-      toast("Autoplay pausado; a tarefa atual foi interrompida");
+      toast("Autoplay pausado; as tarefas em execução foram interrompidas");
     }
     renderAutoplay();
     loadBoard();
@@ -486,7 +487,7 @@ $("#btn-autoplay").addEventListener("click", async () => {
 $("#btn-autoplay-stop").addEventListener("click", async () => {
   try {
     state.autoplay = await api("/api/autoplay/stop", "POST");
-    toast("Autoplay parado; a tarefa atual foi interrompida e voltou para To Do");
+    toast("Autoplay parado; as tarefas em execução foram interrompidas e voltaram para To Do");
     renderAutoplay();
     loadBoard();
   } catch (e) {
@@ -507,6 +508,59 @@ $("#btn-autoplay-project").addEventListener("click", async () => {
     toast(e.message, true);
   }
 });
+
+// ---------- worktrees ----------
+
+$("#btn-worktrees").addEventListener("click", async () => {
+  openModal("#modal-worktrees");
+  await loadWorktrees();
+});
+
+async function loadWorktrees() {
+  const list = $("#worktree-list");
+  list.innerHTML = '<div class="muted">carregando…</div>';
+  try {
+    const entries = await api("/api/worktrees");
+    if (!entries.length) {
+      list.innerHTML = '<div class="muted">nenhum worktree criado ainda. Eles são criados quando uma tarefa é executada.</div>';
+      return;
+    }
+    const statusLabels = { todo: "To Do", doing: "Doing", validating: "Validating", done: "Done", failed: "Failed" };
+    list.innerHTML = entries.map((w) => `
+      <div class="worktree-item" data-id="${w.ticket_id}">
+        <div class="worktree-info">
+          <div class="worktree-title">#${w.ticket_id} ${escapeHtml(w.title)}</div>
+          <div class="worktree-meta">
+            <span class="badge badge-${escapeHtml(w.status)}">${escapeHtml(statusLabels[w.status] || w.status)}</span>
+            ${w.running ? '<span class="badge badge-running">⚙ rodando</span>' : ""}
+            <span class="badge badge-branch" title="${escapeHtml(w.branch)}">⎇ ${escapeHtml(w.branch)}</span>
+            <span class="muted worktree-path" title="${escapeHtml(w.path)}">${escapeHtml(w.path)}</span>
+          </div>
+        </div>
+        <div class="worktree-actions">
+          <span class="muted worktree-project">${escapeHtml(w.project_name)}</span>
+          <button class="btn btn-danger-ghost btn-sm worktree-delete" ${w.running ? "disabled title=\"interrompa a tarefa antes de remover\"" : ""}>🗑 Remover</button>
+        </div>
+      </div>`).join("");
+
+    list.querySelectorAll(".worktree-delete").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = btn.closest(".worktree-item");
+        const id = item.dataset.id;
+        if (!confirm("Remover o worktree desta tarefa? A branch de trabalho será mantida.")) return;
+        try {
+          await api(`/api/tickets/${id}/worktree`, "DELETE");
+          toast("Worktree removido");
+          await loadWorktrees();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+    });
+  } catch (e) {
+    list.innerHTML = `<div class="muted">erro: ${escapeHtml(e.message)}</div>`;
+  }
+}
 
 // ---------- fs browser ----------
 
@@ -576,6 +630,7 @@ function fillSettingsForm(cfg) {
     .join("");
   harnessSelect.value = cfg.harness.default;
   form.elements.harness_timeout.value = cfg.harness.timeout_secs;
+  form.elements.max_concurrent_tasks.value = cfg.max_concurrent_tasks;
   form.elements.llm_base_url.value = cfg.llm.base_url;
   form.elements.llm_api_key.value = cfg.llm.api_key;
   form.elements.llm_max_retries.value = cfg.llm.max_retries;
@@ -614,6 +669,7 @@ $("#form-settings").addEventListener("submit", async (ev) => {
   const form = ev.target;
   const cfg = {
     port: state.config ? state.config.port : 9728,
+    max_concurrent_tasks: parseInt(form.elements.max_concurrent_tasks.value, 10),
     harness: {
       default: form.elements.harness_default.value,
       timeout_secs: parseInt(form.elements.harness_timeout.value, 10),
@@ -668,5 +724,8 @@ setInterval(() => {
   loadAutoplay();
   if (state.currentProjectId !== null && $("#modal-detail").hidden) {
     loadBoard();
+  }
+  if (!$("#modal-worktrees").hidden) {
+    loadWorktrees();
   }
 }, 4000);
