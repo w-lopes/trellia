@@ -80,7 +80,22 @@ Configure o endpoint OpenAI-compatible para validação automática:
 
 ## Systemd (opcional)
 
-Para manter o servidor sempre ativo, crie um serviço systemd:
+Para manter o servidor sempre ativo como serviço de sistema:
+
+1. Configure o usuário e o caminho do binário no `.env`:
+
+```bash
+cp .env.example .env
+# edite .env com seu usuário/grupo e o caminho do binário
+```
+
+2. Gere o arquivo de serviço a partir do template (`trellia.service.in`):
+
+```bash
+./render-service.sh
+```
+
+3. Instale e ative:
 
 ```bash
 sudo cp trellia.service /etc/systemd/system/
