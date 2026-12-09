@@ -178,7 +178,6 @@ The worktree is also removed automatically when validation passes (ticket finali
 - `GET /api/config` - Get configuration
 - `PUT /api/config` - Update configuration
 - `GET /api/locale` - Active interface language (`{ "locale": "en-us" }`)
-- `GET /api/models` - List models available on the LLM endpoint
 - `GET /api/fs/browse` - List subdirectories of a path (used by the project path picker; default: user home)
 
 ## License

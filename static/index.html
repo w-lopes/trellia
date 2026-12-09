@@ -180,13 +180,10 @@
           </div>
           <div class="form-row">
             <label><span data-i18n="settings.model">Model (coding)</span>
-              <span class="inline-field">
-                <select name="llm_model" id="settings-model"></select>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-load-models" data-i18n="settings.listModels">List models</button>
-              </span>
+              <input type="text" name="llm_model" placeholder="llama.cpp model" autocomplete="off">
             </label>
             <label><span data-i18n="settings.validateModel">Model (validation)</span> <span class="muted" data-i18n="settings.validateModel.hint">(empty = same)</span>
-              <select name="llm_validate_model" id="settings-validate-model"></select>
+              <input type="text" name="llm_validate_model" placeholder="llama.cpp model" autocomplete="off">
             </label>
           </div>
           <div class="form-row">

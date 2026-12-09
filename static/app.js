@@ -141,12 +141,10 @@ const I18N = {
     "settings.baseUrl": "Base URL",
     "settings.apiKey": "API key",
     "settings.model": "Model (coding)",
-    "settings.listModels": "List models",
     "settings.validateModel": "Model (validation)",
     "settings.validateModel.hint": "(empty = same)",
     "settings.maxRetries": "Max fix retries",
-    "settings.notDefined": "(not set)",
-    "toast.modelsFound": "{n} model(s) found",
+
     "toast.configSaved": "Settings saved",
   },
   "pt-br": {
@@ -268,12 +266,10 @@ const I18N = {
     "settings.baseUrl": "Base URL",
     "settings.apiKey": "API key",
     "settings.model": "Modelo (codificação)",
-    "settings.listModels": "Listar modelos",
     "settings.validateModel": "Modelo (validação)",
     "settings.validateModel.hint": "(vazio = mesmo)",
     "settings.maxRetries": "Máx. tentativas de correção",
-    "settings.notDefined": "(não definido)",
-    "toast.modelsFound": "{n} modelo(s) encontrado(s)",
+
     "toast.configSaved": "Configurações salvas",
   },
 };
@@ -1187,35 +1183,9 @@ function fillSettingsForm(cfg) {
   form.elements.llm_base_url.value = cfg.llm.base_url;
   form.elements.llm_api_key.value = cfg.llm.api_key;
   form.elements.llm_max_retries.value = cfg.llm.max_retries;
-
-  fillModelSelect($("#settings-model"), cfg.llm.model);
-  fillModelSelect($("#settings-validate-model"), cfg.llm.validate_model);
+  form.elements.llm_model.value = cfg.llm.model || "";
+  form.elements.llm_validate_model.value = cfg.llm.validate_model || "";
 }
-
-function fillModelSelect(select, current) {
-  const opts = select.dataset.models
-    ? JSON.parse(select.dataset.models)
-    : [];
-  const all = current && !opts.includes(current) ? [current, ...opts] : opts;
-  select.innerHTML = `<option value="">${t("settings.notDefined")}</option>` +
-    all.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
-  select.value = current || "";
-}
-
-$("#btn-load-models").addEventListener("click", async () => {
-  try {
-    const models = await api("/api/models");
-    $("#settings-model").dataset.models = JSON.stringify(models);
-    $("#settings-validate-model").dataset.models = JSON.stringify(models);
-    const curModel = $("#form-settings").elements.llm_model.value;
-    const curValidate = $("#form-settings").elements.llm_validate_model.value;
-    fillModelSelect($("#settings-model"), curModel);
-    fillModelSelect($("#settings-validate-model"), curValidate);
-    toast(t("toast.modelsFound", { n: models.length }));
-  } catch (e) {
-    toast(e.message, true);
-  }
-});
 
 $("#form-settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();

@@ -194,3 +194,75 @@ pub fn validate(cfg: &Config) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_padrao_e_valido() {
+        validate(&Config::default()).unwrap();
+    }
+
+    #[test]
+    fn modelo_livre_digitado_pelo_usuario_sobrevive_round_trip_toml() {
+        let cfg = Config {
+            llm: LlmConfig {
+                base_url: "http://127.0.0.1:8080/v1".to_string(),
+                api_key: "sk-teste".to_string(),
+                model: "qualquer-modelo-que-o-usuario-digite".to_string(),
+                validate_model: "outro-modelo/qualquer:latest".to_string(),
+                max_retries: 5,
+            },
+            ..Config::default()
+        };
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(back.llm.model, "qualquer-modelo-que-o-usuario-digite");
+        assert_eq!(back.llm.validate_model, "outro-modelo/qualquer:latest");
+        validate(&back).unwrap();
+    }
+
+    #[test]
+    fn modelo_vazio_ainda_e_aceito_campo_de_texto_livre() {
+        let cfg = Config {
+            llm: LlmConfig {
+                model: String::new(),
+                validate_model: String::new(),
+                ..LlmConfig::default()
+            },
+            ..Config::default()
+        };
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(back.llm.model, "");
+        assert_eq!(back.llm.validate_model, "");
+        validate(&back).unwrap();
+    }
+
+    #[test]
+    fn config_antigo_sem_campos_novos_carrega_com_default() {
+        // config.toml antigo, escrito quando os modelos vinham de select fixo:
+        // campos ausentes devem cair no Default sem quebrar o load do TOML
+        let raw = r#"
+port = 9728
+
+[harness]
+default = "qwen"
+
+[harness.defs.qwen]
+command = "qwen"
+args = ["-p", "{prompt}"]
+
+[llm]
+base_url = "http://localhost:11434/v1"
+api_key = ""
+model = ""
+validate_model = ""
+max_retries = 3
+"#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        assert_eq!(cfg.llm.model, "");
+        assert_eq!(cfg.llm.validate_model, "");
+        validate(&cfg).unwrap();
+    }
+}

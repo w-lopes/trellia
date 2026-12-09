@@ -34,12 +34,6 @@ impl From<rusqlite::Error> for ApiError {
     }
 }
 
-impl From<reqwest::Error> for ApiError {
-    fn from(e: reqwest::Error) -> Self {
-        ApiError(e.into(), StatusCode::BAD_GATEWAY)
-    }
-}
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = Json(json!({ "error": format!("{:#}", self.0) }));
@@ -984,30 +978,3 @@ pub async fn fs_browse(Query(q): Query<FsQuery>) -> ApiResult<Json<FsListing>> {
     }))
 }
 
-pub async fn list_models(State(state): State<AppState>) -> ApiResult<Json<Vec<String>>> {
-    let cfg = state.config.lock().unwrap().clone();
-    if cfg.llm.base_url.is_empty() {
-        return Err(ApiError::badreq("base_url não configurada"));
-    }
-    let url = format!("{}/models", cfg.llm.base_url.trim_end_matches('/'));
-    let mut req = state.http.get(&url);
-    if !cfg.llm.api_key.is_empty() {
-        req = req.bearer_auth(&cfg.llm.api_key);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| ApiError(anyhow::anyhow!("falha ao consultar {url}: {e}"), StatusCode::BAD_GATEWAY))?
-        .error_for_status()
-        .map_err(|e| ApiError(anyhow::anyhow!(e), StatusCode::BAD_GATEWAY))?;
-    let value: serde_json::Value = resp.json().await.map_err(ApiError::from)?;
-    let models: Vec<String> = value["data"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(Json(models))
-}
