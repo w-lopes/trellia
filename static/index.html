@@ -180,14 +180,22 @@
           </div>
           <div class="form-row">
             <label><span data-i18n="settings.model">Model (coding)</span>
-              <span class="inline-field">
-                <select name="llm_model" id="settings-model"></select>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-load-models" data-i18n="settings.listModels">List models</button>
+              <span class="combo" id="combo-model">
+                <input type="text" class="combo-search" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" data-i18n-placeholder="settings.model.search" placeholder="Search model…">
+                <button type="button" class="combo-caret" tabindex="-1" aria-hidden="true">▾</button>
+                <ul class="combo-list" role="listbox" hidden></ul>
+                <input type="hidden" name="llm_model" value="">
               </span>
             </label>
             <label><span data-i18n="settings.validateModel">Model (validation)</span> <span class="muted" data-i18n="settings.validateModel.hint">(empty = same)</span>
-              <select name="llm_validate_model" id="settings-validate-model"></select>
+              <span class="combo" id="combo-validate-model">
+                <input type="text" class="combo-search" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" data-i18n-placeholder="settings.model.search" placeholder="Search model…">
+                <button type="button" class="combo-caret" tabindex="-1" aria-hidden="true">▾</button>
+                <ul class="combo-list" role="listbox" hidden></ul>
+                <input type="hidden" name="llm_validate_model" value="">
+              </span>
             </label>
+            <button type="button" class="btn btn-ghost btn-sm combo-reload" id="btn-load-models" data-i18n-title="settings.listModels.title" data-i18n-aria="settings.listModels" aria-label="List models" title="List the models available on the selected endpoint">↻</button>
           </div>
           <div class="form-row">
             <label><span data-i18n="settings.maxRetries">Max fix retries</span>

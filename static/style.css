@@ -457,6 +457,56 @@ fieldset legend { font-size: 12px; color: var(--accent-2); padding: 0 6px; }
 .inline-field { display: flex; gap: 6px; align-items: center; }
 .inline-field select { flex: 1; }
 
+/* ---------- model combobox (select field with search box) ---------- */
+
+.combo { position: relative; display: block; }
+.combo .combo-search { width: 100%; padding-right: 28px; }
+.combo .combo-caret {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 4px 6px;
+}
+.combo .combo-list {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+.combo .combo-list[hidden] { display: none; }
+.combo .combo-list li {
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.combo .combo-list li.active,
+.combo .combo-list li:hover { background: var(--accent-dim); }
+.combo .combo-list li[aria-selected="true"] { color: var(--accent-2); font-weight: 600; }
+.combo .combo-msg { color: var(--muted); font-style: italic; cursor: default; }
+.combo .combo-msg.error { color: var(--red); }
+.combo-reload { align-self: flex-end; }
+
 /* ---------- detail modal ---------- */
 .detail-header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 #detail-badges { display: flex; gap: 6px; flex-wrap: wrap; }
