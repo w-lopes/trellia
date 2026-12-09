@@ -1,0 +1,12 @@
+{
+  "name": "trellia-unit",
+  "private": true,
+  "type": "module",
+  "description": "Testes unitários do frontend Trellia (jsdom + fetch mockado; nenhum servidor/API real)",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}
