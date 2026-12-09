@@ -34,6 +34,12 @@ impl From<rusqlite::Error> for ApiError {
     }
 }
 
+impl From<reqwest::Error> for ApiError {
+    fn from(e: reqwest::Error) -> Self {
+        ApiError(e.into(), StatusCode::BAD_GATEWAY)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = Json(json!({ "error": format!("{:#}", self.0) }));
@@ -978,3 +984,210 @@ pub async fn fs_browse(Query(q): Query<FsQuery>) -> ApiResult<Json<FsListing>> {
     }))
 }
 
+// ---------- models ----------
+
+#[derive(Deserialize)]
+pub struct ModelsQuery {
+    /// Endpoint to list models from, instead of the saved configuration. The
+    /// settings form sends the endpoint the user has selected (base URL + API
+    /// key), which may not be saved yet.
+    base_url: Option<String>,
+    /// API key to use with `base_url`; falls back to the saved one.
+    api_key: Option<String>,
+}
+
+/// Resolves which endpoint (base URL + API key) the model listing should query.
+/// The query overrides the saved configuration so the UI can list the models
+/// available on the endpoint the user has selected in the form, even before
+/// saving. Errors when no base URL is available at all.
+fn resolve_models_endpoint(
+    q: &ModelsQuery,
+    cfg: &Config,
+) -> std::result::Result<(String, String), ApiError> {
+    let base_url = match q.base_url.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => cfg.llm.base_url.trim().to_string(),
+    };
+    if base_url.is_empty() {
+        return Err(ApiError::badreq("base_url não configurada"));
+    }
+    let api_key = match q.api_key.as_deref() {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => cfg.llm.api_key.clone(),
+    };
+    Ok((base_url, api_key))
+}
+
+/// `/models` URL of an OpenAI-compatible endpoint.
+fn models_url(base_url: &str) -> String {
+    format!("{}/models", base_url.trim_end_matches('/'))
+}
+
+/// Extracts the model ids from a `/models` response (OpenAI-compatible shape:
+/// `{ "data": [ { "id": ... }, ... ] }`), skipping invalid entries and
+/// duplicates while preserving the order returned by the endpoint.
+fn extract_model_ids(value: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(arr) = value.get("data").and_then(|d| d.as_array()) {
+        for m in arr {
+            if let Some(id) = m.get("id").and_then(|i| i.as_str()) {
+                if !id.is_empty() && !out.iter().any(|s| s == id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lists the models available on the selected endpoint (the LLM API of the
+/// harness configured in Settings). Feeds the model select-with-search fields.
+pub async fn list_models(
+    State(state): State<AppState>,
+    Query(q): Query<ModelsQuery>,
+) -> ApiResult<Json<Vec<String>>> {
+    let cfg = state.config.lock().unwrap().clone();
+    let (base_url, api_key) = resolve_models_endpoint(&q, &cfg)?;
+    let url = models_url(&base_url);
+    let mut req = state.http.get(&url);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(&api_key);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| {
+            ApiError(anyhow::anyhow!("falha ao consultar {url}: {e}"), StatusCode::BAD_GATEWAY)
+        })?
+        .error_for_status()
+        .map_err(|e| ApiError(anyhow::anyhow!(e), StatusCode::BAD_GATEWAY))?;
+    let value: serde_json::Value = resp.json().await.map_err(ApiError::from)?;
+    Ok(Json(extract_model_ids(&value)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::fmt;
+    use std::sync::{Arc, Mutex};
+
+    /// Debug only needed by the tests below (unwrap/expect on ApiError).
+    impl fmt::Debug for ApiError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "ApiError({}, status={})", self.0, self.1)
+        }
+    }
+
+    /// AppState backed by an in-memory SQLite connection. Tests below only
+    /// exercise paths that never touch the network or the database.
+    fn test_state(cfg: Config) -> AppState {
+        AppState {
+            db: Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            config: Arc::new(Mutex::new(cfg)),
+            running: Arc::new(Mutex::new(HashMap::new())),
+            waiters: Arc::new(Mutex::new(HashMap::new())),
+            autoplay: Arc::new(Mutex::new(runner::AutoplayState::default())),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    #[test]
+    fn models_url_anexa_models_ignorando_barra_final() {
+        assert_eq!(models_url("http://h:8080/v1"), "http://h:8080/v1/models");
+        assert_eq!(models_url("http://h:8080/v1/"), "http://h:8080/v1/models");
+        assert_eq!(models_url("http://h:8080/v1///"), "http://h:8080/v1/models");
+    }
+
+    #[test]
+    fn extract_model_ids_le_data_deduplica_e_ignora_entradas_invalidas() {
+        let v = serde_json::json!({
+            "data": [
+                {"id": "qwen3-coder"},
+                {"id": "llama-3.1"},
+                {"id": "qwen3-coder"},
+                {"sem_id": true},
+                {"id": ""},
+                42
+            ]
+        });
+        assert_eq!(
+            extract_model_ids(&v),
+            vec!["qwen3-coder".to_string(), "llama-3.1".to_string()]
+        );
+    }
+
+    #[test]
+    fn extract_model_ids_tolerante_a_respostas_fora_do_padrao() {
+        assert_eq!(extract_model_ids(&serde_json::json!({})), Vec::<String>::new());
+        assert_eq!(
+            extract_model_ids(&serde_json::json!({"data": "x"})),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            extract_model_ids(&serde_json::json!({"data": []})),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            extract_model_ids(&serde_json::json!({"data": [{"id": null}]})),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn resolve_endpoint_prioriza_a_query_sobre_a_config_salva() {
+        let cfg = Config::default();
+        let q = ModelsQuery {
+            base_url: Some(" http://novo:9090/v1 ".to_string()),
+            api_key: Some("k-novo".to_string()),
+        };
+        let (url, key) = resolve_models_endpoint(&q, &cfg).unwrap();
+        assert_eq!(url, "http://novo:9090/v1");
+        assert_eq!(key, "k-novo");
+    }
+
+    #[test]
+    fn resolve_endpoint_cai_na_config_salva_quando_a_query_e_vazia() {
+        let mut cfg = Config::default();
+        cfg.llm.base_url = "http://salvo:1234/v1".to_string();
+        cfg.llm.api_key = "k-salvo".to_string();
+        let q = ModelsQuery {
+            base_url: Some("   ".to_string()),
+            api_key: Some(String::new()),
+        };
+        let (url, key) = resolve_models_endpoint(&q, &cfg).unwrap();
+        assert_eq!(url, "http://salvo:1234/v1");
+        assert_eq!(key, "k-salvo");
+    }
+
+    #[test]
+    fn resolve_endpoint_rejeita_quando_nao_ha_base_url() {
+        let mut cfg = Config::default();
+        cfg.llm.base_url = "   ".to_string();
+        let q = ModelsQuery {
+            base_url: None,
+            api_key: None,
+        };
+        let err = resolve_models_endpoint(&q, &cfg).unwrap_err();
+        assert_eq!(err.1, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn list_models_sem_base_url_responde_400_sem_chamar_a_rede() {
+        // early-return path: with no base URL anywhere the handler fails with
+        // 400 before any HTTP request is issued (no network involved)
+        let mut cfg = Config::default();
+        cfg.llm.base_url = String::new();
+        let state = test_state(cfg);
+        let resp = list_models(
+            State(state),
+            Query(ModelsQuery {
+                base_url: None,
+                api_key: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(resp.1, StatusCode::BAD_REQUEST);
+    }
+}

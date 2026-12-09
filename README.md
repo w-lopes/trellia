@@ -110,6 +110,11 @@ Configure the OpenAI-compatible endpoint for automatic validation:
 - `validate_model`: Model specifically for validation (optional)
 - `max_retries`: Maximum number of fix attempts (default: 3)
 
+In Settings, the model fields are select fields with a search box: the list of
+models is loaded from the selected endpoint (`GET <base_url>/models`, via the
+trellia API `GET /api/models`), so you only pick models actually available
+there. Changing the base URL or API key reloads the list.
+
 ## Systemd (optional)
 
 To keep the server always running as a system service:
@@ -177,6 +182,7 @@ The worktree is also removed automatically when validation passes (ticket finali
 
 - `GET /api/config` - Get configuration
 - `PUT /api/config` - Update configuration
+- `GET /api/models` - List models available on the LLM endpoint (optional `base_url`/`api_key` query params override the saved endpoint)
 - `GET /api/locale` - Active interface language (`{ "locale": "en-us" }`)
 - `GET /api/fs/browse` - List subdirectories of a path (used by the project path picker; default: user home)
 

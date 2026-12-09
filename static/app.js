@@ -144,7 +144,13 @@ const I18N = {
     "settings.validateModel": "Model (validation)",
     "settings.validateModel.hint": "(empty = same)",
     "settings.maxRetries": "Max fix retries",
-
+    "settings.listModels": "List models",
+    "settings.listModels.title": "List the models available on the selected endpoint",
+    "settings.notDefined": "(not set)",
+    "settings.model.search": "Search model…",
+    "settings.model.none": "no models returned by the endpoint",
+    "settings.model.noMatch": "no models match the search",
+    "toast.modelsFound": "{n} model(s) found",
     "toast.configSaved": "Settings saved",
   },
   "pt-br": {
@@ -269,7 +275,13 @@ const I18N = {
     "settings.validateModel": "Modelo (validação)",
     "settings.validateModel.hint": "(vazio = mesmo)",
     "settings.maxRetries": "Máx. tentativas de correção",
-
+    "settings.listModels": "Listar modelos",
+    "settings.listModels.title": "Lista os modelos disponíveis no endpoint selecionado",
+    "settings.notDefined": "(não definido)",
+    "settings.model.search": "Buscar modelo…",
+    "settings.model.none": "nenhum modelo retornado pelo endpoint",
+    "settings.model.noMatch": "nenhum modelo corresponde à busca",
+    "toast.modelsFound": "{n} modelo(s) encontrado(s)",
     "toast.configSaved": "Configurações salvas",
   },
 };
@@ -291,11 +303,12 @@ function t(key, vars = {}) {
   return s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 }
 
-/** Aplica as traduções ao markup estático (data-i18n / -title / -placeholder). */
+/** Aplica as traduções ao markup estático (data-i18n / -title / -placeholder / -aria). */
 function applyI18n() {
   $$("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   $$("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   $$("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  $$("[data-i18n-aria]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
 }
 
 /** Troca o idioma ativo e reaplica as traduções. */
@@ -1161,11 +1174,204 @@ $("#fs-select").addEventListener("click", () => {
 
 // ---------- settings ----------
 
+/**
+ * Combobox de modelo: um campo de busca que filtra uma lista dropdown com os
+ * models disponíveis no endpoint selecionado (carregados de GET /api/models,
+ * a API do harness LLM configurado). O valor escolhido fica num input hidden
+ * (mesmo name do antigo <select>), então o form de settings continua igual.
+ * O valor só vem da lista — não é texto livre.
+ */
+function initModelCombo(root) {
+  const search = root.querySelector(".combo-search");
+  const caret = root.querySelector(".combo-caret");
+  const list = root.querySelector(".combo-list");
+  const hidden = root.querySelector('input[type="hidden"]');
+
+  let options = [];    // ids dos models retornados pelo endpoint
+  let selected = "";   // valor atual ("" = não definido)
+  let shown = [];      // opções renderizadas na lista no momento
+  let active = -1;     // índice destacado pelo teclado
+  let status = null;   // { kind: "loading"|"error", msg } durante carregamento
+  let filter = "";     // texto de busca aplicado à lista
+
+  function allOptions() {
+    return [{ value: "", label: t("settings.notDefined") }].concat(
+      options.map((m) => ({ value: m, label: m })),
+    );
+  }
+
+  function render(query) {
+    filter = String(query || "").trim().toLowerCase();
+    const all = allOptions();
+    shown = filter ? all.filter((o) => o.label.toLowerCase().includes(filter)) : all;
+    if (active >= shown.length) active = shown.length - 1;
+
+    const rows = [];
+    if (status) {
+      rows.push(
+        `<li class="combo-msg${status.kind === "error" ? " error" : ""}" aria-disabled="true">${escapeHtml(status.msg)}</li>`,
+      );
+    } else if (shown.length === 0) {
+      const key = options.length ? "settings.model.noMatch" : "settings.model.none";
+      rows.push(`<li class="combo-msg" aria-disabled="true">${escapeHtml(t(key))}</li>`);
+    } else {
+      shown.forEach((o, i) => {
+        rows.push(
+          `<li role="option" data-value="${escapeHtml(o.value)}" aria-selected="${o.value === selected}"${i === active ? ' class="active"' : ""}>${escapeHtml(o.label)}</li>`,
+        );
+      });
+    }
+    list.innerHTML = rows.join("");
+    list.querySelectorAll("li[role=option]").forEach((li) => {
+      li.addEventListener("click", () => select(li.dataset.value));
+    });
+  }
+
+  function open() {
+    if (!list.hidden) return;
+    list.hidden = false;
+    search.setAttribute("aria-expanded", "true");
+  }
+
+  function close() {
+    if (list.hidden) return;
+    list.hidden = true;
+    active = -1;
+    filter = "";
+    search.setAttribute("aria-expanded", "false");
+    // fecha sem seleção: o campo volta a exibir o valor escolhido
+    search.value = selected;
+  }
+
+  function select(value) {
+    selected = value;
+    hidden.value = value;
+    search.value = value;
+    close();
+  }
+
+  function move(delta) {
+    if (shown.length === 0) return;
+    active = active < 0
+      ? (delta > 0 ? 0 : shown.length - 1)
+      : Math.min(shown.length - 1, Math.max(0, active + delta));
+    render(filter);
+  }
+
+  search.addEventListener("focus", () => {
+    open();
+    render("");
+  });
+  search.addEventListener("input", () => {
+    open();
+    render(search.value);
+  });
+  search.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (list.hidden) {
+        open();
+        render("");
+        move(ev.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+      move(ev.key === "ArrowDown" ? 1 : -1);
+    } else if (ev.key === "Enter") {
+      if (list.hidden) return;
+      ev.preventDefault();
+      if (active >= 0 && active < shown.length) select(shown[active].value);
+      else if (shown.length === 1) select(shown[0].value);
+    } else if (ev.key === "Escape") {
+      if (!list.hidden) {
+        ev.preventDefault();
+        close();
+      }
+    }
+  });
+  caret.addEventListener("click", () => {
+    if (list.hidden) {
+      open();
+      render("");
+    } else {
+      close();
+    }
+  });
+  // clique fora fecha a lista (cliques dentro, inclusive nas opções, não)
+  document.addEventListener("click", (ev) => {
+    if (!root.contains(ev.target)) close();
+  });
+
+  return {
+    root,
+    getValue: () => selected,
+    /** Define o valor atual sem alterar as opções disponíveis. */
+    setValue(value) {
+      selected = value || "";
+      hidden.value = selected;
+      search.value = selected;
+      if (!list.hidden) render(filter);
+    },
+    /** Atualiza a lista com os models do endpoint; mantém o atual se ausente. */
+    setOptions(models) {
+      options = (Array.isArray(models) ? models : []).filter(
+        (m) => typeof m === "string" && m.length > 0,
+      );
+      if (selected && !options.includes(selected)) options.unshift(selected);
+      status = null;
+      if (!list.hidden) render(filter);
+    },
+    setLoading() {
+      status = { kind: "loading", msg: t("common.loading") };
+      if (!list.hidden) render(filter);
+    },
+    setError(msg) {
+      status = { kind: "error", msg: t("common.error", { msg }) };
+      if (!list.hidden) render(filter);
+    },
+  };
+}
+
+const modelCombos = {
+  model: initModelCombo($("#combo-model")),
+  validateModel: initModelCombo($("#combo-validate-model")),
+};
+
+/**
+ * Carrega os models disponíveis no endpoint selecionado no form (a API do
+ * harness LLM) e popula os dois comboboxes. O endpoint vem do form — pode ser
+ * um endpoint ainda não salvo — e cai no configurado quando o form estiver vazio.
+ */
+async function loadModels(manual = false) {
+  const form = $("#form-settings");
+  const params = new URLSearchParams();
+  const baseUrl = form.elements.llm_base_url.value.trim();
+  const apiKey = form.elements.llm_api_key.value;
+  if (baseUrl) params.set("base_url", baseUrl);
+  if (apiKey) params.set("api_key", apiKey);
+  const qs = params.toString();
+  Object.values(modelCombos).forEach((c) => c.setLoading());
+  try {
+    const models = await api("/api/models" + (qs ? `?${qs}` : ""));
+    Object.values(modelCombos).forEach((c) => c.setOptions(models));
+    if (manual) toast(t("toast.modelsFound", { n: models.length }));
+  } catch (e) {
+    Object.values(modelCombos).forEach((c) => c.setError(e.message));
+    if (manual) toast(e.message, true);
+  }
+}
+
+$("#btn-load-models").addEventListener("click", () => loadModels(true));
+
+// endpoint alterado no form -> recarrega os models disponíveis nele
+$("#form-settings").elements.llm_base_url.addEventListener("change", () => loadModels());
+$("#form-settings").elements.llm_api_key.addEventListener("change", () => loadModels());
+
 $("#btn-settings").addEventListener("click", async () => {
   try {
     state.config = await api("/api/config");
     fillSettingsForm(state.config);
     openModal("#modal-settings");
+    loadModels(); // carrega os models do endpoint selecionado (best-effort)
   } catch (e) {
     toast(e.message, true);
   }
@@ -1183,8 +1389,8 @@ function fillSettingsForm(cfg) {
   form.elements.llm_base_url.value = cfg.llm.base_url;
   form.elements.llm_api_key.value = cfg.llm.api_key;
   form.elements.llm_max_retries.value = cfg.llm.max_retries;
-  form.elements.llm_model.value = cfg.llm.model || "";
-  form.elements.llm_validate_model.value = cfg.llm.validate_model || "";
+  modelCombos.model.setValue(cfg.llm.model || "");
+  modelCombos.validateModel.setValue(cfg.llm.validate_model || "");
 }
 
 $("#form-settings").addEventListener("submit", async (ev) => {
