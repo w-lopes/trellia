@@ -1,0 +1,152 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct HarnessDef {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct HarnessConfig {
+    pub default: String,
+    pub timeout_secs: u64,
+    pub defs: HashMap<String, HarnessDef>,
+}
+
+impl Default for HarnessConfig {
+    fn default() -> Self {
+        let mut defs = HashMap::new();
+        defs.insert(
+            "qwen".to_string(),
+            HarnessDef {
+                command: "qwen".to_string(),
+                args: vec![
+                    "-p".to_string(),
+                    "{prompt}".to_string(),
+                    "--yolo".to_string(),
+                ],
+            },
+        );
+        defs.insert(
+            "opencode".to_string(),
+            HarnessDef {
+                command: "opencode".to_string(),
+                args: vec!["run".to_string(), "{prompt}".to_string()],
+            },
+        );
+        HarnessConfig {
+            default: "qwen".to_string(),
+            timeout_secs: 1800,
+            defs,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct LlmConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub validate_model: String,
+    pub max_retries: u32,
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        LlmConfig {
+            base_url: "http://localhost:11434/v1".to_string(),
+            api_key: String::new(),
+            model: String::new(),
+            validate_model: String::new(),
+            max_retries: 3,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub port: u16,
+    pub harness: HarnessConfig,
+    pub llm: LlmConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            port: 9728,
+            harness: HarnessConfig::default(),
+            llm: LlmConfig::default(),
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        PathBuf::from(xdg).join("trellia")
+    } else {
+        dirs_home().join(".config").join("trellia")
+    }
+}
+
+fn dirs_home() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/root"))
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+pub fn db_path() -> PathBuf {
+    config_dir().join("trellia.db")
+}
+
+pub fn load() -> Result<Config> {
+    let path = config_path();
+    if !path.exists() {
+        let cfg = Config::default();
+        save(&cfg)?;
+        return Ok(cfg);
+    }
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("falha ao ler {}", path.display()))?;
+    let cfg: Config = toml::from_str(&raw)
+        .with_context(|| format!("config.toml inválido em {}", path.display()))?;
+    Ok(cfg)
+}
+
+pub fn save(cfg: &Config) -> Result<()> {
+    let dir = config_dir();
+    fs::create_dir_all(&dir).context("falha ao criar diretório de configuração")?;
+    let raw = toml::to_string_pretty(cfg)?;
+    fs::write(config_path(), raw).context("falha ao escrever config.toml")?;
+    Ok(())
+}
+
+pub fn validate(cfg: &Config) -> Result<()> {
+    if cfg.port == 0 {
+        anyhow::bail!("port deve ser > 0");
+    }
+    if cfg.harness.timeout_secs == 0 {
+        anyhow::bail!("harness.timeout_secs deve ser > 0");
+    }
+    if cfg.harness.defs.is_empty() {
+        anyhow::bail!("nenhum harness definido");
+    }
+    if !cfg.harness.defs.contains_key(&cfg.harness.default) {
+        anyhow::bail!(
+            "harness.default '{}' não existe em harness.defs",
+            cfg.harness.default
+        );
+    }
+    Ok(())
+}

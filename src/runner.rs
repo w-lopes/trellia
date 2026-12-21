@@ -1,0 +1,924 @@
+use crate::config::Config;
+use crate::db::Db;
+use crate::git;
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::params;
+use serde::Serialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::process::Stdio;
+use tokio::io::AsyncReadExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub struct RunningHandle {
+    pub cancel: Arc<AtomicBool>,
+    pub child: Mutex<Option<tokio::process::Child>>,
+}
+
+/// Autoplay mode: while active and not paused, the LLM keeps choosing the
+/// next To Do ticket and running it, one at a time.
+#[derive(Clone, Debug, Serialize)]
+pub struct AutoplayState {
+    pub active: bool,
+    pub paused: bool,
+    /// When set, only tickets of this project are considered.
+    pub project_id: Option<i64>,
+    pub current_ticket: Option<i64>,
+}
+
+impl Default for AutoplayState {
+    fn default() -> Self {
+        AutoplayState {
+            active: false,
+            paused: false,
+            project_id: None,
+            current_ticket: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    pub config: Arc<Mutex<Config>>,
+    pub running: Arc<Mutex<HashMap<i64, RunningHandle>>>,
+    pub autoplay: Arc<Mutex<AutoplayState>>,
+    pub http: reqwest::Client,
+}
+
+pub fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+pub fn parse_ts(ts: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(ts)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+/// Transition the ticket to `to`, recording an event. Returns the previous status.
+pub fn set_status(
+    db: &Db,
+    ticket_id: i64,
+    to: &str,
+    kind: &str,
+    detail: &str,
+) -> Result<String> {
+    let conn = db.lock().unwrap();
+    let from: String = conn
+        .query_row(
+            "SELECT status FROM tickets WHERE id = ?1",
+            params![ticket_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| anyhow!("ticket {ticket_id} não encontrado: {e}"))?;
+    conn.execute(
+        "UPDATE tickets SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        params![to, now(), ticket_id],
+    )?;
+    conn.execute(
+        "INSERT INTO events (ticket_id, from_status, to_status, kind, detail, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ticket_id, from, to, kind, detail, now()],
+    )?;
+    Ok(from)
+}
+
+pub fn is_running(state: &AppState, ticket_id: i64) -> bool {
+    state.running.lock().unwrap().contains_key(&ticket_id)
+}
+
+/// Spawn the full cycle (harness -> validation -> retry loop) for a ticket.
+/// The caller is responsible for having set the ticket to `doing` first.
+pub fn spawn_cycle(state: AppState, ticket_id: i64) -> Result<()> {
+    {
+        let mut running = state.running.lock().unwrap();
+        if running.contains_key(&ticket_id) {
+            return Err(anyhow!("tarefa já está em execução"));
+        }
+        running.insert(
+            ticket_id,
+            RunningHandle {
+                cancel: Arc::new(AtomicBool::new(false)),
+                child: Mutex::new(None),
+            },
+        );
+    }
+    let st = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = cycle(st.clone(), ticket_id).await {
+            eprintln!("[trellia] ticket {ticket_id}: {e:#}");
+            let detail = format!("{e:#}");
+            let _ = set_status(&st.db, ticket_id, "failed", "error", &detail);
+        }
+        state.running.lock().unwrap().remove(&ticket_id);
+    });
+    Ok(())
+}
+
+pub fn cancel(state: &AppState, ticket_id: i64) {
+    if let Some(handle) = state.running.lock().unwrap().get(&ticket_id) {
+        handle.cancel.store(true, Ordering::SeqCst);
+    }
+    kill_child(state, ticket_id);
+}
+
+fn kill_child(state: &AppState, ticket_id: i64) {
+    if let Some(handle) = state.running.lock().unwrap().get(&ticket_id) {
+        if let Some(child) = handle.child.lock().unwrap().as_mut() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+fn cancelled(state: &AppState, ticket_id: i64) -> bool {
+    state
+        .running
+        .lock()
+        .unwrap()
+        .get(&ticket_id)
+        .map(|h| h.cancel.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+struct TicketRow {
+    project_id: i64,
+    title: String,
+    description: String,
+    status: String,
+    attempts: i64,
+    last_feedback: String,
+}
+
+fn fetch_ticket(db: &Db, ticket_id: i64) -> Result<TicketRow> {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT project_id, title, description, status, attempts, last_feedback
+         FROM tickets WHERE id = ?1",
+        params![ticket_id],
+        |r| {
+            Ok(TicketRow {
+                project_id: r.get(0)?,
+                title: r.get(1)?,
+                description: r.get(2)?,
+                status: r.get(3)?,
+                attempts: r.get(4)?,
+                last_feedback: r.get(5)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+fn fetch_project(db: &Db, project_id: i64) -> Result<(String, String, String)> {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT name, path, base_branch FROM projects WHERE id = ?1",
+        params![project_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(Into::into)
+}
+
+fn build_prompt(ticket: &TicketRow) -> String {
+    let mut p = format!("Tarefa: {}\n\n{}\n", ticket.title, ticket.description);
+    if ticket.attempts > 0 && !ticket.last_feedback.is_empty() {
+        p.push_str(&format!(
+            "\nA validação automática rejeitou a tentativa anterior pelo motivo:\n{}\n\nCorrija os problemas apontados e conclua a tarefa.\n",
+            ticket.last_feedback
+        ));
+    }
+    p
+}
+
+enum Verdict {
+    Pass(String),
+    Fail(String),
+}
+
+/// Full ticket lifecycle: git branch -> harness -> validation -> retry loop
+/// -> merge or restore. Every git step is a no-op for projects without a
+/// repository, so non-git projects keep working exactly as before.
+async fn cycle(state: AppState, ticket_id: i64) -> Result<()> {
+    let ticket = fetch_ticket(&state.db, ticket_id)?;
+    if ticket.status == "done" || ticket.status == "failed" {
+        return Ok(());
+    }
+    let (project_name, project_path, base_branch) = fetch_project(&state.db, ticket.project_id)?;
+
+    let ctx = git::detect(&project_path, &base_branch).await;
+    let mut tb = match git::prepare(&ctx, ticket_id, &ticket.title).await {
+        Ok(Some(tb)) => {
+            {
+                let conn = state.db.lock().unwrap();
+                let _ = conn.execute(
+                    "UPDATE tickets SET branch = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![tb.branch, now(), ticket_id],
+                );
+            }
+            Some(tb)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            let detail = format!("git: {e:#}");
+            set_status(&state.db, ticket_id, "failed", "error", &detail)?;
+            return Ok(());
+        }
+    };
+
+    let result = run_cycle(state.clone(), ticket_id, &project_name, &ctx, tb.as_mut()).await;
+    if let Err(e) = result {
+        // unexpected error: put the repo back where it was, then fail the ticket
+        if let Some(tb) = tb.as_mut() {
+            for note in git::restore(&ctx, tb, ticket_id).await.unwrap_or_default() {
+                let _ = add_event(&state.db, ticket_id, "git", &note);
+            }
+        }
+        let detail = format!("{e:#}");
+        let _ = set_status(&state.db, ticket_id, "failed", "error", &detail);
+    }
+    Ok(())
+}
+
+/// Record a timeline event without changing the ticket status.
+pub fn add_event(db: &Db, ticket_id: i64, kind: &str, detail: &str) -> Result<()> {
+    let conn = db.lock().unwrap();
+    let from: String = conn.query_row(
+        "SELECT status FROM tickets WHERE id = ?1",
+        params![ticket_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO events (ticket_id, from_status, to_status, kind, detail, created_at)
+         VALUES (?1, ?2, ?2, ?3, ?4, ?5)",
+        params![ticket_id, from, kind, detail, now()],
+    )?;
+    Ok(())
+}
+
+/// After a cancellation: restore the repo (WIP commit on the task branch) and
+/// put the ticket back in To Do so it can be resumed later. Keeps a manual
+/// status change if the user moved the ticket while the cycle was running.
+async fn finish_cancelled(
+    state: &AppState,
+    ticket_id: i64,
+    ctx: &git::GitContext,
+    tb: Option<&mut git::TicketBranch>,
+) {
+    if let Some(tb) = tb {
+        for note in git::restore(ctx, tb, ticket_id).await.unwrap_or_default() {
+            let _ = add_event(&state.db, ticket_id, "git", &note);
+        }
+    }
+    let current: Option<String> = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row(
+            "SELECT status FROM tickets WHERE id = ?1",
+            params![ticket_id],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    if matches!(current.as_deref(), Some("doing") | Some("validating")) {
+        let _ = set_status(
+            &state.db,
+            ticket_id,
+            "todo",
+            "cancelled",
+            "interrompido; pode retomar depois",
+        );
+    }
+}
+
+/// The harness/validation/retry loop. Git cleanup happens at each exit point:
+/// merge into the base branch on pass, WIP-restore on cancel or give-up.
+async fn run_cycle(
+    state: AppState,
+    ticket_id: i64,
+    project_name: &str,
+    ctx: &git::GitContext,
+    tb: Option<&mut git::TicketBranch>,
+) -> Result<()> {
+    loop {
+        let ticket = fetch_ticket(&state.db, ticket_id)?;
+        if ticket.status == "done" || ticket.status == "failed" {
+            return Ok(());
+        }
+        let (_, project_path, _) = fetch_project(&state.db, ticket.project_id)?;
+
+        let cfg = state.config.lock().unwrap().clone();
+        let harness_name = cfg.harness.default.clone();
+        let def = cfg
+            .harness
+            .defs
+            .get(&harness_name)
+            .ok_or_else(|| anyhow!("harness '{harness_name}' não configurado"))?
+            .clone();
+
+        // --- 1. run the harness ---
+        let prompt = build_prompt(&ticket);
+        let run_id = {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO runs (ticket_id, harness, prompt, status, started_at)
+                 VALUES (?1, ?2, ?3, 'running', ?4)",
+                params![ticket_id, harness_name, prompt, now()],
+            )?;
+            conn.last_insert_rowid()
+        };
+
+        let mut cmd = tokio::process::Command::new(&def.command);
+        cmd.args(
+            def.args
+                .iter()
+                .map(|a| a.replace("{prompt}", &prompt)),
+        );
+        cmd.current_dir(&project_path);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            anyhow!(
+                "falha ao executar '{harness_name}' em {project_path} ({project_name}): {e}"
+            )
+        })?;
+
+        // Consome os pipes em tasks paralelas ANTES de guardar o child no
+        // handle: o child permanece no handle para que cancel() possa matá-lo.
+        let stdout_task = child.stdout.take().map(|mut pipe| {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf).await;
+                buf
+            })
+        });
+        let stderr_task = child.stderr.take().map(|mut pipe| {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf).await;
+                buf
+            })
+        });
+
+        if let Some(handle) = state.running.lock().unwrap().get(&ticket_id) {
+            *handle.child.lock().unwrap() = Some(child);
+        }
+
+        let timeout = Duration::from_secs(cfg.harness.timeout_secs);
+        let deadline = tokio::time::Instant::now() + timeout;
+
+        enum Outcome {
+            Exited(std::process::ExitStatus),
+            Cancelled,
+            TimedOut,
+            ExecErr(String),
+        }
+
+        let outcome = loop {
+            if cancelled(&state, ticket_id) {
+                kill_child(&state, ticket_id);
+                break Outcome::Cancelled;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                kill_child(&state, ticket_id);
+                break Outcome::TimedOut;
+            }
+            let poll = {
+                let running = state.running.lock().unwrap();
+                match running.get(&ticket_id) {
+                    Some(handle) => match handle.child.lock().unwrap().as_mut() {
+                        Some(child) => child.try_wait(),
+                        None => Ok(None),
+                    },
+                    None => Ok(None),
+                }
+            };
+            match poll {
+                Ok(Some(status)) => break Outcome::Exited(status),
+                Ok(None) => {
+                    if !state.running.lock().unwrap().contains_key(&ticket_id) {
+                        break Outcome::Cancelled;
+                    }
+                }
+                Err(e) => break Outcome::ExecErr(format!("erro ao aguardar o harness: {e}")),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+
+        let stdout = match stdout_task {
+            Some(t) => t.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let stderr = match stderr_task {
+            Some(t) => t.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+
+        let (output, exit_code, run_status) = match outcome {
+            Outcome::Exited(status) => {
+                let mut text = String::from_utf8_lossy(&stdout).to_string();
+                if !stderr.is_empty() {
+                    text.push_str("\n--- stderr ---\n");
+                    text.push_str(&String::from_utf8_lossy(&stderr));
+                }
+                (
+                    text,
+                    status.code(),
+                    if status.success() { "done" } else { "error" },
+                )
+            }
+            Outcome::Cancelled => {
+                let mut text = String::from_utf8_lossy(&stdout).to_string();
+                if !stderr.is_empty() {
+                    text.push_str("\n--- stderr ---\n");
+                    text.push_str(&String::from_utf8_lossy(&stderr));
+                }
+                (text, None, "cancelled")
+            }
+            Outcome::TimedOut => (
+                format!(
+                    "timeout após {}s\n{}",
+                    cfg.harness.timeout_secs,
+                    String::from_utf8_lossy(&stdout)
+                ),
+                None,
+                "timeout",
+            ),
+            Outcome::ExecErr(msg) => (msg, None, "error"),
+        };
+
+        if let Some(handle) = state.running.lock().unwrap().get(&ticket_id) {
+            *handle.child.lock().unwrap() = None;
+        }
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "UPDATE runs SET output = ?1, exit_code = ?2, status = ?3, ended_at = ?4
+                 WHERE id = ?5",
+                params![output, exit_code, run_status, now(), run_id],
+            )?;
+        }
+
+        if cancelled(&state, ticket_id) {
+            {
+                let conn = state.db.lock().unwrap();
+                conn.execute(
+                    "UPDATE runs SET status = 'cancelled', ended_at = ?1 WHERE id = ?2",
+                    params![now(), run_id],
+                )?;
+            }
+            finish_cancelled(&state, ticket_id, ctx, tb).await;
+            return Ok(());
+        }
+
+        // --- 2. validate ---
+        set_status(&state.db, ticket_id, "validating", "validate_start", "")?;
+        if cancelled(&state, ticket_id) {
+            finish_cancelled(&state, ticket_id, ctx, tb).await;
+            return Ok(());
+        }
+
+        let verdict = validate_with_llm(&state, &cfg, &ticket, &output).await;
+        if cancelled(&state, ticket_id) {
+            finish_cancelled(&state, ticket_id, ctx, tb).await;
+            return Ok(());
+        }
+
+        match verdict {
+            Ok(Verdict::Pass(reason)) => {
+                // validation passed: merge the task branch into the base branch
+                if let Some(tb) = tb {
+                    match git::merge_to_base(ctx, tb, ticket_id, &ticket.title).await {
+                        Ok(notes) => {
+                            for n in &notes {
+                                let _ = add_event(&state.db, ticket_id, "git", n);
+                            }
+                        }
+                        Err(e) => {
+                            let detail = format!("{e:#}");
+                            let _ = add_event(&state.db, ticket_id, "git", &detail);
+                            set_status(
+                                &state.db,
+                                ticket_id,
+                                "failed",
+                                "merge_error",
+                                &detail,
+                            )?;
+                            return Ok(());
+                        }
+                    }
+                }
+                set_status(&state.db, ticket_id, "done", "validation_pass", &reason)?;
+                return Ok(());
+            }
+            Ok(Verdict::Fail(reason)) => {
+                let attempts = ticket.attempts + 1;
+                {
+                    let conn = state.db.lock().unwrap();
+                    conn.execute(
+                        "UPDATE tickets SET attempts = ?1, last_feedback = ?2, updated_at = ?3
+                         WHERE id = ?4",
+                        params![attempts, reason, now(), ticket_id],
+                    )?;
+                }
+                if attempts > cfg.llm.max_retries as i64 {
+                    // give up: keep the work on the task branch, restore checkout
+                    if let Some(tb) = tb {
+                        for note in git::restore(ctx, tb, ticket_id).await.unwrap_or_default() {
+                            let _ = add_event(&state.db, ticket_id, "git", &note);
+                        }
+                    }
+                    set_status(
+                        &state.db,
+                        ticket_id,
+                        "failed",
+                        "max_retries",
+                        &format!(
+                            "máximo de {max} tentativas excedido",
+                            max = cfg.llm.max_retries
+                        ),
+                    )?;
+                    return Ok(());
+                }
+                set_status(
+                    &state.db,
+                    ticket_id,
+                    "doing",
+                    "retry",
+                    &format!("tentativa {attempts}/{}: {reason}", cfg.llm.max_retries),
+                )?;
+                // loop continues with the correction prompt
+            }
+            Err(e) => {
+                if let Some(tb) = tb {
+                    for note in git::restore(ctx, tb, ticket_id).await.unwrap_or_default() {
+                        let _ = add_event(&state.db, ticket_id, "git", &note);
+                    }
+                }
+                set_status(&state.db, ticket_id, "failed", "error", &format!("{e:#}"))?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn validate_with_llm(
+    state: &AppState,
+    cfg: &Config,
+    ticket: &TicketRow,
+    output: &str,
+) -> Result<Verdict> {
+    let model = if cfg.llm.validate_model.is_empty() {
+        cfg.llm.model.clone()
+    } else {
+        cfg.llm.validate_model.clone()
+    };
+    if model.is_empty() {
+        anyhow::bail!("modelo de validação não configurado (ajuste em Configurações)");
+    }
+    if cfg.llm.base_url.is_empty() {
+        anyhow::bail!("base_url do LLM não configurada");
+    }
+
+    let truncated: String = output.chars().take(12_000).collect();
+    let system = "Você é um validador rigoroso de tarefas de programação. \
+        Avalie se a saída do agente de codificação cumpre a tarefa solicitada. \
+        Responda apenas com JSON no formato {\"verdict\": \"pass\" ou \"fail\", \"reason\": \"explicação curta\"}. \
+        Use \"pass\" apenas se a tarefa foi claramente concluída; na dúvida, use \"fail\".";
+    let user = format!(
+        "### Tarefa\n{}\n\n### Descrição\n{}\n\n### Saída do agente\n```\n{}\n```\n",
+        ticket.title, ticket.description, truncated
+    );
+
+    let body = json!({
+        "model": model,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ]
+    });
+
+    let mut req = state
+        .http
+        .post(format!("{}/chat/completions", cfg.llm.base_url.trim_end_matches('/')))
+        .json(&body);
+    if !cfg.llm.api_key.is_empty() {
+        req = req.bearer_auth(&cfg.llm.api_key);
+    }
+    let resp = req.send().await?.error_for_status()?;
+    let value: serde_json::Value = resp.json().await?;
+    let content = value["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    parse_verdict(&content)
+}
+
+fn parse_verdict(content: &str) -> Result<Verdict> {
+    let start = content
+        .find('{')
+        .ok_or_else(|| anyhow!("validador não retornou JSON: {}", truncate(content, 200)))?;
+    let end = content.rfind('}').ok_or_else(|| {
+        anyhow!("validador não retornou JSON: {}", truncate(content, 200))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&content[start..=end])
+        .map_err(|e| anyhow!("JSON inválido do validador ({e}): {}", truncate(content, 200)))?;
+    let verdict = value["verdict"].as_str().unwrap_or("").to_lowercase();
+    let reason = value["reason"]
+        .as_str()
+        .unwrap_or("sem motivo")
+        .to_string();
+    match verdict.as_str() {
+        "pass" => Ok(Verdict::Pass(reason)),
+        "fail" => Ok(Verdict::Fail(reason)),
+        _ => anyhow::bail!("verdict desconhecido do validador: '{verdict}'"),
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let cleaned: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        format!("{cleaned}…")
+    } else {
+        cleaned
+    }
+}
+
+// ---------- autoplay ----------
+
+const SELECTION_SYSTEM: &str = "Você é um planejador de tarefas de programação. \
+    Dado um board Kanban, escolha qual tarefa To Do o agente de codificação deve \
+    processar a seguir, considerando dependências entre tarefas e ordem lógica de \
+    implementação. Responda apenas com JSON no formato \
+    {\"ticket_id\": <id>, \"reason\": \"explicação curta\"}.";
+
+struct TodoTicket {
+    id: i64,
+    project_name: String,
+    title: String,
+    description: String,
+}
+
+/// Start (or restart) autoplay. `project_id` restricts the selection to a
+/// single project; `None` considers every project. The worker is started once
+/// at boot and reacts to these flags.
+pub fn start_autoplay(state: &AppState, project_id: Option<i64>) {
+    let mut ap = state.autoplay.lock().unwrap();
+    ap.active = true;
+    ap.paused = false;
+    ap.project_id = project_id;
+    ap.current_ticket = None;
+}
+
+/// Pause autoplay and interrupt the current ticket immediately: the cycle
+/// restores the git state and puts the ticket back in To Do, so it can be
+/// resumed later (by this same mechanism or manually).
+pub fn pause_autoplay(state: &AppState) {
+    let current = {
+        let mut ap = state.autoplay.lock().unwrap();
+        ap.paused = true;
+        ap.current_ticket
+    };
+    if let Some(id) = current {
+        cancel(state, id);
+    }
+}
+
+pub fn resume_autoplay(state: &AppState) -> Result<()> {
+    let mut ap = state.autoplay.lock().unwrap();
+    if !ap.active {
+        anyhow::bail!("autoplay não está ativo");
+    }
+    ap.paused = false;
+    Ok(())
+}
+
+/// Fully stop autoplay: interrupt the current ticket immediately (it goes
+/// back in To Do, so it can be resumed later) and deactivate the worker so
+/// it picks up nothing new.
+pub fn stop_autoplay(state: &AppState) {
+    let current = {
+        let mut ap = state.autoplay.lock().unwrap();
+        ap.active = false;
+        ap.paused = false;
+        ap.current_ticket.take()
+    };
+    if let Some(id) = current {
+        cancel(state, id);
+    }
+}
+
+/// Background worker: while autoplay is active and not paused, asks the LLM
+/// for the next To Do ticket, runs it to completion, and repeats. Pausing
+/// interrupts the running ticket; resuming lets the loop pick up again.
+pub fn spawn_autoplay_worker(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            let (active, paused, current) = {
+                let ap = state.autoplay.lock().unwrap();
+                (ap.active, ap.paused, ap.current_ticket)
+            };
+
+            if active && !paused {
+                match select_next_ticket(&state).await {
+                    Ok(Some(id)) => {
+                        // stop/pause may have been pressed while the LLM was
+                        // choosing: leave the ticket in To Do and re-evaluate
+                        let skip = {
+                            let ap = state.autoplay.lock().unwrap();
+                            !ap.active || ap.paused
+                        };
+                        if skip {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            continue;
+                        }
+                        state.autoplay.lock().unwrap().current_ticket = Some(id);
+                        if let Err(e) = start_autoplay_ticket(&state, id) {
+                            eprintln!("[trellia] autoplay: ticket {id}: {e:#}");
+                            let detail = format!("{e:#}");
+                            let _ = set_status(&state.db, id, "failed", "error", &detail);
+                        }
+                        wait_for_idle(&state, id).await;
+                    }
+                    Ok(None) => {
+                        // nothing left to do: switch autoplay off
+                        eprintln!("[trellia] autoplay: nenhuma tarefa To Do disponível");
+                        let mut ap = state.autoplay.lock().unwrap();
+                        ap.active = false;
+                        ap.current_ticket = None;
+                    }
+                    Err(e) => {
+                        // LLM unavailable: stop instead of hammering the endpoint
+                        eprintln!("[trellia] autoplay: falha ao selecionar tarefa: {e:#}");
+                        let mut ap = state.autoplay.lock().unwrap();
+                        ap.active = false;
+                        ap.current_ticket = None;
+                    }
+                }
+            } else if active && paused {
+                // keep interrupting the current ticket until it is gone
+                if let Some(id) = current {
+                    if is_running(&state, id) {
+                        cancel(&state, id);
+                    }
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+}
+
+fn start_autoplay_ticket(state: &AppState, id: i64) -> Result<()> {
+    if is_running(state, id) {
+        anyhow::bail!("tarefa já está em execução");
+    }
+    set_status(&state.db, id, "doing", "autoplay", "selecionada pelo autoplay")?;
+    spawn_cycle(state.clone(), id)
+}
+
+async fn wait_for_idle(state: &AppState, ticket_id: i64) {
+    loop {
+        {
+            let running = state.running.lock().unwrap();
+            if !running.contains_key(&ticket_id) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Ask the LLM which To Do ticket to process next, based on content and
+/// dependencies. Falls back to the oldest ticket when the LLM is not
+/// configured or returns an unusable answer.
+async fn select_next_ticket(state: &AppState) -> Result<Option<i64>> {
+    let (candidates, done_titles): (Vec<TodoTicket>, Vec<String>) = {
+        let conn = state.db.lock().unwrap();
+        let project_filter = state.autoplay.lock().unwrap().project_id;
+        let (sql, args): (&str, Vec<String>) = match project_filter {
+            Some(pid) => (
+                "SELECT t.id, p.name, t.title, t.description
+                 FROM tickets t JOIN projects p ON p.id = t.project_id
+                 WHERE t.status = 'todo' AND t.project_id = ?1 ORDER BY t.id",
+                vec![pid.to_string()],
+            ),
+            None => (
+                "SELECT t.id, p.name, t.title, t.description
+                 FROM tickets t JOIN projects p ON p.id = t.project_id
+                 WHERE t.status = 'todo' ORDER BY t.id",
+                vec![],
+            ),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(TodoTicket {
+                id: r.get(0)?,
+                project_name: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+            })
+        })?;
+        let candidates: Vec<TodoTicket> = rows.filter_map(|r| r.ok()).collect();
+
+        let mut stmt = conn.prepare(
+            "SELECT t.title FROM tickets t WHERE t.status = 'done'
+             ORDER BY t.id DESC LIMIT 30",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let done_titles: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+        (candidates, done_titles)
+    };
+
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    let cfg = state.config.lock().unwrap().clone();
+    let model = if cfg.llm.validate_model.is_empty() {
+        cfg.llm.model.clone()
+    } else {
+        cfg.llm.validate_model.clone()
+    };
+    if model.is_empty() || cfg.llm.base_url.is_empty() {
+        // no LLM configured: keep autoplay going with the oldest ticket
+        return Ok(candidates.first().map(|t| t.id));
+    }
+
+    let body = json!({
+        "model": model,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": SELECTION_SYSTEM},
+            {"role": "user", "content": build_selection_prompt(&candidates, &done_titles)}
+        ]
+    });
+
+    let mut req = state
+        .http
+        .post(format!("{}/chat/completions", cfg.llm.base_url.trim_end_matches('/')))
+        .json(&body);
+    if !cfg.llm.api_key.is_empty() {
+        req = req.bearer_auth(&cfg.llm.api_key);
+    }
+    let resp = req.send().await?.error_for_status()?;
+    let value: serde_json::Value = resp.json().await?;
+    let content = value["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    match parse_ticket_choice(&content, &candidates) {
+        Some(id) => Ok(Some(id)),
+        None => {
+            eprintln!(
+                "[trellia] autoplay: resposta do LLM inutilizada ({}), usando a mais antiga",
+                truncate(&content, 120)
+            );
+            Ok(candidates.first().map(|t| t.id))
+        }
+    }
+}
+
+fn build_selection_prompt(candidates: &[TodoTicket], done_titles: &[String]) -> String {
+    let mut p = String::from(
+        "Escolha a próxima tarefa que o agente de codificação deve processar.\n\n",
+    );
+    if !done_titles.is_empty() {
+        p.push_str("### Tarefas já concluídas (contexto de dependências)\n");
+        for t in done_titles {
+            p.push_str(&format!("- {t}\n"));
+        }
+        p.push('\n');
+    }
+    p.push_str("### Tarefas pendentes (To Do)\n");
+    for t in candidates {
+        p.push_str(&format!(
+            "- id {}: [{}] {}\n  {}\n",
+            t.id,
+            t.project_name,
+            t.title,
+            truncate(&t.description, 300)
+        ));
+    }
+    p.push_str(
+        "\nConsidere dependências (o que já foi concluído destrava o quê), ordem lógica \
+         de implementação e impacto. Responda apenas com JSON no formato \
+         {\"ticket_id\": <id>, \"reason\": \"explicação curta\"}.\n",
+    );
+    p
+}
+
+fn parse_ticket_choice(content: &str, candidates: &[TodoTicket]) -> Option<i64> {
+    let start = content.find('{')?;
+    let end = content.rfind('}')?;
+    let value: serde_json::Value = serde_json::from_str(&content[start..=end]).ok()?;
+    let id = value["ticket_id"].as_i64()?;
+    candidates.iter().find(|t| t.id == id).map(|t| t.id)
+}

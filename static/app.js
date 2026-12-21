@@ -1,0 +1,672 @@
+"use strict";
+
+const state = {
+  projects: [],
+  currentProjectId: null,
+  tickets: [],
+  config: null,
+  dragTicketId: null,
+  detailTicketId: null,
+  autoplay: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => document.querySelectorAll(sel);
+
+// ---------- helpers ----------
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  if (resp.status === 204) return null;
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw new Error((data && data.error) || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+let toastTimer = null;
+function toast(msg, isError = false) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.className = "toast" + (isError ? " error" : "");
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 4000);
+}
+
+function fmtDuration(secs) {
+  if (!secs || secs <= 0) return "0s";
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString("pt-BR", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+}
+
+function openModal(id) { $(id).hidden = false; }
+function closeModal(id) { $(id).hidden = true; }
+
+// ---------- projects ----------
+
+async function loadProjects() {
+  state.projects = await api("/api/projects");
+  renderProjectList();
+  if (state.currentProjectId === null && state.projects.length > 0) {
+    selectProject(state.projects[0].id);
+  }
+  if (state.currentProjectId !== null &&
+      !state.projects.some((p) => p.id === state.currentProjectId)) {
+    state.currentProjectId = null;
+    selectProject(null);
+  }
+}
+
+function renderProjectList() {
+  const ul = $("#project-list");
+  ul.innerHTML = "";
+  for (const p of state.projects) {
+    const li = document.createElement("li");
+    li.className = p.id === state.currentProjectId ? "active" : "";
+    li.innerHTML = `
+      <span class="proj-name" title="${escapeHtml(p.path)}">${escapeHtml(p.name)}</span>
+      <span class="proj-count">${p.ticket_count}</span>`;
+    li.addEventListener("click", () => selectProject(p.id));
+    ul.appendChild(li);
+  }
+}
+
+function selectProject(id) {
+  state.currentProjectId = id;
+  renderProjectList();
+  const project = state.projects.find((p) => p.id === id);
+  $("#project-title").textContent = project ? project.name : "Selecione um projeto";
+  $("#project-meta").textContent = project ? project.path : "";
+  const has = !!project;
+  $("#btn-add-ticket").hidden = !has;
+  $("#btn-edit-project").hidden = !has;
+  $("#btn-delete-project").hidden = !has;
+  $("#btn-autoplay-project").hidden = !has;
+  $("#board").style.display = has ? "flex" : "none";
+  $("#empty-state").hidden = has;
+  if (has) loadBoard();
+}
+
+// ---------- board ----------
+
+async function loadBoard() {
+  if (state.currentProjectId === null) return;
+  try {
+    state.tickets = await api(`/api/projects/${state.currentProjectId}/board`);
+    renderBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderBoard() {
+  for (const status of ["todo", "doing", "validating", "done", "failed"]) {
+    const body = document.querySelector(`[data-drop="${status}"]`);
+    body.innerHTML = "";
+    const tickets = state.tickets.filter((t) => t.status === status);
+    document.querySelector(`[data-count="${status}"]`).textContent = tickets.length;
+    for (const t of tickets) body.appendChild(renderCard(t));
+  }
+}
+
+function renderCard(t) {
+  const card = document.createElement("div");
+  card.className = "card" + (t.running ? " running" : "");
+  card.draggable = true;
+  card.dataset.id = t.id;
+
+  const badges = [];
+  if (t.running) badges.push('<span class="badge badge-running">⚙ rodando</span>');
+  if (t.attempts > 0) {
+    badges.push(`<span class="badge badge-attempts">tentativa ${t.attempts + (t.status === "failed" ? 0 : 1)}/3</span>`);
+  }
+  if (t.status === "doing" || t.status === "validating") {
+    const totalSecs = Object.values(t.durations).reduce((a, b) => a + b, 0);
+    badges.push(`<span class="badge badge-time">⏱ ${fmtDuration(totalSecs)}</span>`);
+  }
+  if (t.branch) {
+    badges.push(`<span class="badge badge-branch" title="${escapeHtml(t.branch)}">⎇ ${escapeHtml(t.branch)}</span>`);
+  }
+
+  const canPlay = t.status === "todo" || t.status === "failed";
+  card.innerHTML = `
+    <div class="card-title">${escapeHtml(t.title)}</div>
+    <div class="card-meta">
+      ${badges.join("")}
+      ${t.running ? '<button class="card-cancel" title="Interromper execução">⏹</button>' : ""}
+      ${canPlay ? '<button class="card-play" title="Play">▶</button>' : ""}
+    </div>`;
+
+  const playBtn = card.querySelector(".card-play");
+  if (playBtn) {
+    playBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      try {
+        await api(`/api/tickets/${t.id}/play`, "POST");
+        toast("Tarefa enviada para o harness");
+        loadBoard();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    });
+  }
+
+  const cancelBtn = card.querySelector(".card-cancel");
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      try {
+        await api(`/api/tickets/${t.id}/cancel`, "POST");
+        toast("Execução interrompida; a tarefa voltou para To Do");
+        loadBoard();
+        loadAutoplay();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    });
+  }
+
+  card.addEventListener("click", () => openDetail(t.id));
+  card.addEventListener("dragstart", (ev) => {
+    state.dragTicketId = t.id;
+    card.classList.add("dragging");
+    ev.dataTransfer.effectAllowed = "move";
+  });
+  card.addEventListener("dragend", () => {
+    card.classList.remove("dragging");
+    state.dragTicketId = null;
+  });
+  return card;
+}
+
+function setupDropZones() {
+  $$(".column-body").forEach((zone) => {
+    zone.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      zone.classList.add("drag-over");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+    zone.addEventListener("drop", async (ev) => {
+      ev.preventDefault();
+      zone.classList.remove("drag-over");
+      const status = zone.dataset.drop;
+      const id = state.dragTicketId;
+      if (id === null) return;
+      try {
+        if (status === "doing") {
+          await api(`/api/tickets/${id}/play`, "POST");
+          toast("Tarefa enviada para o harness");
+        } else {
+          await api(`/api/tickets/${id}/move`, "POST", { status });
+        }
+        loadBoard();
+      } catch (e) {
+        toast(e.message, true);
+        loadBoard();
+      }
+    });
+  });
+}
+
+// ---------- ticket modal ----------
+
+function openTicketModal(ticket = null) {
+  const form = $("#form-ticket");
+  form.reset();
+  form.elements.id.value = ticket ? ticket.id : "";
+  form.elements.title.value = ticket ? ticket.title : "";
+  form.elements.description.value = ticket ? ticket.description : "";
+  $("#modal-ticket-title").textContent = ticket ? "Editar tarefa" : "Nova tarefa";
+  openModal("#modal-ticket");
+}
+
+$("#form-ticket").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const id = form.elements.id.value;
+  const body = {
+    project_id: state.currentProjectId,
+    title: form.elements.title.value,
+    description: form.elements.description.value,
+  };
+  try {
+    if (id) {
+      await api(`/api/tickets/${id}`, "PUT", body);
+    } else {
+      await api("/api/tickets", "POST", body);
+    }
+    closeModal("#modal-ticket");
+    toast(id ? "Tarefa atualizada" : "Tarefa criada");
+    loadBoard();
+    loadProjects();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#btn-add-ticket").addEventListener("click", () => openTicketModal());
+
+// ---------- detail modal ----------
+
+async function openDetail(id) {
+  state.detailTicketId = id;
+  try {
+    const d = await api(`/api/tickets/${id}/detail`);
+    $("#detail-title").textContent = d.title;
+    $("#detail-description").textContent = d.description || "(sem descrição)";
+
+    const badges = [];
+    badges.push(`<span class="badge">${d.status}</span>`);
+    if (d.running) badges.push('<span class="badge badge-running">⚙ rodando</span>');
+    if (d.attempts > 0) badges.push(`<span class="badge badge-attempts">${d.attempts} tentativa(s)</span>`);
+    if (d.branch) badges.push(`<span class="badge badge-branch" title="${escapeHtml(d.branch)}">⎇ ${escapeHtml(d.branch)}</span>`);
+    $("#detail-badges").innerHTML = badges.join("");
+
+    const durLabels = { todo: "To Do", doing: "Doing", validating: "Validating", done: "Done", failed: "Failed" };
+    $("#detail-durations").innerHTML = Object.entries(d.durations)
+      .filter(([, secs]) => secs > 0)
+      .map(([status, secs]) =>
+        `<span class="badge badge-time">${durLabels[status] || status}: ${fmtDuration(secs)}</span>`)
+      .join("") || '<span class="muted">sem tempo registrado</span>';
+
+    $("#detail-runs").innerHTML = d.runs.length
+      ? d.runs.map((r, i) => `
+        <div class="run-item">
+          <div class="run-summary" onclick="this.nextElementSibling.hidden = !this.nextElementSibling.hidden">
+            <strong>#${d.runs.length - i}</strong>
+            <span class="badge">${escapeHtml(r.harness)}</span>
+            <span class="badge">${r.status}${r.exit_code !== null ? ` (exit ${r.exit_code})` : ""}</span>
+            <span class="muted">${fmtTime(r.started_at)}</span>
+          </div>
+          <div class="run-output" hidden>${escapeHtml(r.output || "(sem saída)")}</div>
+        </div>`).join("")
+      : '<div class="muted">nenhuma execução ainda</div>';
+
+    $("#detail-events").innerHTML = d.events.map((e) => `
+      <li>
+        ${e.from_status ? `${e.from_status} → ` : ""}<strong>${e.to_status}</strong>
+        <span class="muted">(${e.kind})</span>
+        <span class="tl-time">${fmtTime(e.created_at)}</span>
+        ${e.detail ? `<span class="tl-detail">${escapeHtml(e.detail)}</span>` : ""}
+      </li>`).join("");
+
+    const playBtn = $("#detail-play");
+    const playable = d.status === "todo" || d.status === "failed";
+    playBtn.hidden = !playable || d.running;
+    playBtn.textContent = d.status === "failed" ? "↻ Reprocessar" : "▶ Play";
+    $("#detail-cancel").hidden = !d.running;
+
+    openModal("#modal-detail");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$("#detail-play").addEventListener("click", async () => {
+  try {
+    await api(`/api/tickets/${state.detailTicketId}/play`, "POST");
+    closeModal("#modal-detail");
+    toast("Tarefa enviada para o harness");
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#detail-cancel").addEventListener("click", async () => {
+  try {
+    await api(`/api/tickets/${state.detailTicketId}/cancel`, "POST");
+    closeModal("#modal-detail");
+    toast("Execução interrompida; a tarefa voltou para To Do");
+    loadBoard();
+    loadAutoplay();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#detail-edit").addEventListener("click", async () => {
+  closeModal("#modal-detail");
+  const t = state.tickets.find((x) => x.id === state.detailTicketId);
+  if (t) openTicketModal(t);
+});
+
+$("#detail-delete").addEventListener("click", async () => {
+  if (!confirm("Excluir esta tarefa?")) return;
+  try {
+    await api(`/api/tickets/${state.detailTicketId}`, "DELETE");
+    closeModal("#modal-detail");
+    toast("Tarefa excluída");
+    loadBoard();
+    loadProjects();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- project modal ----------
+
+$("#btn-add-project").addEventListener("click", () => openProjectModal());
+$("#btn-edit-project").addEventListener("click", () => {
+  const p = state.projects.find((x) => x.id === state.currentProjectId);
+  if (p) openProjectModal(p);
+});
+
+function openProjectModal(project = null) {
+  const form = $("#form-project");
+  form.reset();
+  form.elements.id.value = project ? project.id : "";
+  form.elements.name.value = project ? project.name : "";
+  form.elements.path.value = project ? project.path : "";
+  form.elements.base_branch.value = project ? project.base_branch : "";
+  $("#modal-project-title").textContent = project ? "Editar projeto" : "Novo projeto";
+  openModal("#modal-project");
+}
+
+$("#form-project").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const id = form.elements.id.value;
+  const body = {
+    name: form.elements.name.value,
+    path: form.elements.path.value,
+    base_branch: form.elements.base_branch.value,
+  };
+  try {
+    if (id) {
+      await api(`/api/projects/${id}`, "PUT", body);
+    } else {
+      const created = await api("/api/projects", "POST", body);
+      state.currentProjectId = created.id;
+    }
+    closeModal("#modal-project");
+    toast(id ? "Projeto atualizado" : "Projeto criado");
+    await loadProjects();
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#btn-delete-project").addEventListener("click", async () => {
+  const p = state.projects.find((x) => x.id === state.currentProjectId);
+  if (!p || !confirm(`Excluir o projeto "${p.name}" e todas as suas tarefas?`)) return;
+  try {
+    await api(`/api/projects/${p.id}`, "DELETE");
+    state.currentProjectId = null;
+    toast("Projeto excluído");
+    await loadProjects();
+    selectProject(state.projects.length ? state.projects[0].id : null);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- autoplay ----------
+
+async function loadAutoplay() {
+  try {
+    state.autoplay = await api("/api/autoplay");
+    renderAutoplay();
+  } catch (e) {
+    // status é best-effort; não incomoda o usuário
+  }
+}
+
+function renderAutoplay() {
+  const ap = state.autoplay;
+  if (!ap) return;
+  const btn = $("#btn-autoplay");
+  const stopBtn = $("#btn-autoplay-stop");
+  const status = $("#autoplay-status");
+  if (!ap.active) {
+    btn.textContent = "▶▶ Autoplay";
+    btn.classList.remove("autoplay-on");
+    stopBtn.hidden = true;
+    status.hidden = true;
+    return;
+  }
+  btn.classList.add("autoplay-on");
+  stopBtn.hidden = false;
+  if (ap.paused) {
+    btn.textContent = "▶ Retomar autoplay";
+    status.hidden = false;
+    status.className = "autoplay-status paused";
+    status.textContent = "⏸ autoplay pausado";
+  } else {
+    btn.textContent = "⏸ Pausar autoplay";
+    status.hidden = false;
+    status.className = "autoplay-status running";
+    status.textContent = ap.current_ticket
+      ? `🤖 rodando tarefa #${ap.current_ticket}`
+      : "🤖 escolhendo próxima tarefa…";
+  }
+}
+
+$("#btn-autoplay").addEventListener("click", async () => {
+  try {
+    const ap = state.autoplay;
+    if (!ap || !ap.active) {
+      state.autoplay = await api("/api/autoplay/start", "POST", {});
+      toast("Autoplay iniciado: o LLM vai escolher as próximas tarefas");
+    } else if (ap.paused) {
+      state.autoplay = await api("/api/autoplay/resume", "POST");
+      toast("Autoplay retomado");
+    } else {
+      state.autoplay = await api("/api/autoplay/pause", "POST");
+      toast("Autoplay pausado; a tarefa atual foi interrompida");
+    }
+    renderAutoplay();
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#btn-autoplay-stop").addEventListener("click", async () => {
+  try {
+    state.autoplay = await api("/api/autoplay/stop", "POST");
+    toast("Autoplay parado; a tarefa atual foi interrompida e voltou para To Do");
+    renderAutoplay();
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#btn-autoplay-project").addEventListener("click", async () => {
+  if (state.currentProjectId === null) return;
+  try {
+    state.autoplay = await api("/api/autoplay/start", "POST", {
+      project_id: state.currentProjectId,
+    });
+    toast("Autoplay iniciado para este projeto");
+    renderAutoplay();
+    loadBoard();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- fs browser ----------
+
+const fsState = { current: null };
+
+$("#btn-browse-path").addEventListener("click", () => {
+  const input = $("#form-project").elements.path;
+  fsState.current = input.value.trim() || null;
+  openModal("#modal-fs");
+  fsBrowse(fsState.current);
+});
+
+async function fsBrowse(path) {
+  const list = $("#fs-list");
+  list.innerHTML = '<div class="muted">carregando…</div>';
+  try {
+    const q = path ? `?path=${encodeURIComponent(path)}` : "";
+    const data = await api(`/api/fs/browse${q}`);
+    fsState.current = data.current;
+    $("#fs-current").textContent = data.current;
+
+    const rows = [];
+    if (data.parent) {
+      rows.push(`<div class="fs-item fs-up" data-path="${escapeHtml(data.parent)}">📁 ..</div>`);
+    }
+    if (data.home && data.home !== data.current) {
+      rows.push(`<div class="fs-item fs-home" data-path="${escapeHtml(data.home)}">🏠 ~ (${escapeHtml(data.home)})</div>`);
+    }
+    for (const d of data.dirs) {
+      rows.push(`<div class="fs-item" data-path="${escapeHtml(d.path)}">📁 ${escapeHtml(d.name)}</div>`);
+    }
+    list.innerHTML = rows.length
+      ? rows.join("")
+      : '<div class="muted">nenhum subdiretório</div>';
+
+    list.querySelectorAll(".fs-item").forEach((el) => {
+      el.addEventListener("click", () => fsBrowse(el.dataset.path));
+    });
+  } catch (e) {
+    list.innerHTML = `<div class="muted">erro: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+$("#fs-select").addEventListener("click", () => {
+  if (!fsState.current) return;
+  $("#form-project").elements.path.value = fsState.current;
+  closeModal("#modal-fs");
+});
+
+// ---------- settings ----------
+
+$("#btn-settings").addEventListener("click", async () => {
+  try {
+    state.config = await api("/api/config");
+    fillSettingsForm(state.config);
+    openModal("#modal-settings");
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+function fillSettingsForm(cfg) {
+  const form = $("#form-settings");
+  const harnessSelect = $("#settings-harness");
+  harnessSelect.innerHTML = Object.keys(cfg.harness.defs)
+    .map((k) => `<option value="${k}">${k}</option>`)
+    .join("");
+  harnessSelect.value = cfg.harness.default;
+  form.elements.harness_timeout.value = cfg.harness.timeout_secs;
+  form.elements.llm_base_url.value = cfg.llm.base_url;
+  form.elements.llm_api_key.value = cfg.llm.api_key;
+  form.elements.llm_max_retries.value = cfg.llm.max_retries;
+
+  fillModelSelect($("#settings-model"), cfg.llm.model);
+  fillModelSelect($("#settings-validate-model"), cfg.llm.validate_model);
+}
+
+function fillModelSelect(select, current) {
+  const opts = select.dataset.models
+    ? JSON.parse(select.dataset.models)
+    : [];
+  const all = current && !opts.includes(current) ? [current, ...opts] : opts;
+  select.innerHTML = '<option value="">(não definido)</option>' +
+    all.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+  select.value = current || "";
+}
+
+$("#btn-load-models").addEventListener("click", async () => {
+  try {
+    const models = await api("/api/models");
+    $("#settings-model").dataset.models = JSON.stringify(models);
+    $("#settings-validate-model").dataset.models = JSON.stringify(models);
+    const curModel = $("#form-settings").elements.llm_model.value;
+    const curValidate = $("#form-settings").elements.llm_validate_model.value;
+    fillModelSelect($("#settings-model"), curModel);
+    fillModelSelect($("#settings-validate-model"), curValidate);
+    toast(`${models.length} modelo(s) encontrado(s)`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$("#form-settings").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const cfg = {
+    port: state.config ? state.config.port : 9728,
+    harness: {
+      default: form.elements.harness_default.value,
+      timeout_secs: parseInt(form.elements.harness_timeout.value, 10),
+      defs: state.config ? state.config.harness.defs : {},
+    },
+    llm: {
+      base_url: form.elements.llm_base_url.value.trim(),
+      api_key: form.elements.llm_api_key.value,
+      model: form.elements.llm_model.value,
+      validate_model: form.elements.llm_validate_model.value,
+      max_retries: parseInt(form.elements.llm_max_retries.value, 10),
+    },
+  };
+  try {
+    state.config = await api("/api/config", "PUT", cfg);
+    closeModal("#modal-settings");
+    toast("Configurações salvas");
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// ---------- generic ----------
+
+$$("[data-close]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    btn.closest(".modal-backdrop").hidden = true;
+  });
+});
+$$(".modal-backdrop").forEach((backdrop) => {
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) backdrop.hidden = true;
+  });
+});
+
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+// ---------- init ----------
+
+setupDropZones();
+loadProjects().catch((e) => toast(e.message, true));
+loadAutoplay();
+
+// poll board + autoplay status to reflect harness/validation progress
+setInterval(() => {
+  loadAutoplay();
+  if (state.currentProjectId !== null && $("#modal-detail").hidden) {
+    loadBoard();
+  }
+}, 4000);

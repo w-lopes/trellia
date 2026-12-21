@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trellia</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <span class="brand-logo">◧</span> Trellia
+    </div>
+    <div class="sidebar-label">Projetos</div>
+    <ul id="project-list"></ul>
+    <div class="sidebar-actions">
+      <button id="btn-add-project" class="btn btn-ghost">+ Projeto</button>
+      <button id="btn-autoplay" class="btn btn-ghost" title="O LLM escolhe e executa as tarefas To Do automaticamente, uma por vez">▶▶ Autoplay</button>
+      <button id="btn-autoplay-stop" class="btn btn-danger-ghost" hidden title="Interrompe a tarefa atual (volta para To Do) e desativa o autoplay">⏹ Parar autoplay</button>
+      <div id="autoplay-status" class="autoplay-status" hidden></div>
+      <button id="btn-settings" class="btn btn-ghost">⚙ Configurações</button>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="main-header">
+      <div>
+        <h1 id="project-title">Selecione um projeto</h1>
+        <div id="project-meta" class="muted"></div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-edit-project" class="btn btn-ghost" hidden>✎ Editar projeto</button>
+        <button id="btn-delete-project" class="btn btn-danger-ghost" hidden>🗑 Excluir</button>
+        <button id="btn-autoplay-project" class="btn btn-ghost" hidden title="Executa as tarefas To Do deste projeto em sequência, escolhidas pelo LLM">▶▶ Autoplay projeto</button>
+        <button id="btn-add-ticket" class="btn btn-primary" hidden>+ Tarefa</button>
+      </div>
+    </header>
+
+    <div id="board" class="board">
+      <div class="column" data-status="todo">
+        <div class="column-header"><span class="dot dot-todo"></span> To Do <span class="count" data-count="todo"></span></div>
+        <div class="column-body" data-drop="todo"></div>
+      </div>
+      <div class="column" data-status="doing">
+        <div class="column-header"><span class="dot dot-doing"></span> Doing <span class="count" data-count="doing"></span></div>
+        <div class="column-body" data-drop="doing"></div>
+      </div>
+      <div class="column" data-status="validating">
+        <div class="column-header"><span class="dot dot-validating"></span> Validating <span class="count" data-count="validating"></span></div>
+        <div class="column-body" data-drop="validating"></div>
+      </div>
+      <div class="column" data-status="done">
+        <div class="column-header"><span class="dot dot-done"></span> Done <span class="count" data-count="done"></span></div>
+        <div class="column-body" data-drop="done"></div>
+      </div>
+      <div class="column" data-status="failed">
+        <div class="column-header"><span class="dot dot-failed"></span> Failed <span class="count" data-count="failed"></span></div>
+        <div class="column-body" data-drop="failed"></div>
+      </div>
+    </div>
+    <div id="empty-state" class="empty-state" hidden>
+      Cadastre um projeto na barra lateral para começar.
+    </div>
+  </main>
+
+  <!-- Modal: projeto -->
+  <div class="modal-backdrop" id="modal-project" hidden>
+    <div class="modal">
+      <h2 id="modal-project-title">Novo projeto</h2>
+      <form id="form-project">
+        <input type="hidden" name="id">
+        <label>Nome
+          <input type="text" name="name" required placeholder="Meu projeto">
+        </label>
+        <label>Path do repositório
+          <span class="inline-field">
+            <input type="text" name="path" required placeholder="/home/user/Projects/meu-app">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-browse-path" title="Navegar nos diretórios">📁</button>
+          </span>
+        </label>
+        <label>Branch base <span class="muted">(opcional)</span>
+          <input type="text" name="base_branch" placeholder="main">
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: tarefa -->
+  <div class="modal-backdrop" id="modal-ticket" hidden>
+    <div class="modal">
+      <h2 id="modal-ticket-title">Nova tarefa</h2>
+      <form id="form-ticket">
+        <input type="hidden" name="id">
+        <label>Título
+          <input type="text" name="title" required placeholder="Ex.: Adicionar autenticação JWT">
+        </label>
+        <label>Descrição <span class="muted">(prompt para o agente)</span>
+          <textarea name="description" rows="8" placeholder="Descreva a tarefa em detalhes. O agente receberá este texto como instrução."></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: detalhe da tarefa -->
+  <div class="modal-backdrop" id="modal-detail" hidden>
+    <div class="modal modal-wide">
+      <div class="detail-header">
+        <h2 id="detail-title"></h2>
+        <div id="detail-badges"></div>
+      </div>
+      <div id="detail-description" class="detail-description"></div>
+      <div id="detail-durations" class="detail-durations"></div>
+      <h3>Execuções</h3>
+      <div id="detail-runs"></div>
+      <h3>Linha do tempo</h3>
+      <ul id="detail-events" class="timeline"></ul>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger-ghost" id="detail-delete">Excluir tarefa</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-danger-ghost" id="detail-cancel" hidden>⏹ Interromper</button>
+        <button type="button" class="btn btn-ghost" id="detail-edit">Editar</button>
+        <button type="button" class="btn btn-primary" id="detail-play">▶ Play</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: configurações -->
+  <div class="modal-backdrop" id="modal-settings" hidden>
+    <div class="modal modal-wide">
+      <h2>Configurações</h2>
+      <form id="form-settings">
+        <fieldset>
+          <legend>Harness</legend>
+          <div class="form-row">
+            <label>Harness padrão
+              <select name="harness_default" id="settings-harness"></select>
+            </label>
+            <label>Timeout do harness (segundos)
+              <input type="number" name="harness_timeout" min="10" required>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>LLM (OpenAI-compatible / llama.cpp)</legend>
+          <div class="form-row">
+            <label>Base URL
+              <input type="text" name="llm_base_url" placeholder="http://localhost:11434/v1">
+            </label>
+            <label>API key <span class="muted">(opcional)</span>
+              <input type="password" name="llm_api_key">
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Modelo (codificação)
+              <span class="inline-field">
+                <select name="llm_model" id="settings-model"></select>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-load-models">Listar modelos</button>
+              </span>
+            </label>
+            <label>Modelo (validação) <span class="muted">(vazio = mesmo)</span>
+              <select name="llm_validate_model" id="settings-validate-model"></select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Máx. tentativas de correção
+              <input type="number" name="llm_max_retries" min="1" max="10" required>
+            </label>
+          </div>
+        </fieldset>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: navegador de diretórios -->
+  <div class="modal-backdrop" id="modal-fs" hidden>
+    <div class="modal">
+      <h2>Selecionar diretório</h2>
+      <div class="fs-current" id="fs-current"></div>
+      <div class="fs-list" id="fs-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="button" class="btn btn-primary" id="fs-select">Selecionar este diretório</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

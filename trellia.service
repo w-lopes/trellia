@@ -1,0 +1,12 @@
+[Unit]
+Description=Trellia - kanban com agentes de codificação
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/mnt/wsl/PHYSICALDRIVE1p1/Projects/Trellia/target/release/trellia
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

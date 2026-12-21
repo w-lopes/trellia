@@ -1,0 +1,121 @@
+# Trellia
+
+Kanban board que despacha agentes de codificação (qwen code / opencode) com loop automático de validação.
+
+## Funcionalidades
+
+- **Projetos**: Registre projetos com nome e caminho no filesystem
+- **Tickets**: Crie tarefas no quadro Kanban (To do → Doing → Validating → Done/Failed)
+- **Agentes de codificação**: Ao mover um ticket para "Doing", despacha automaticamente um agente (qwen code ou opencode) para programar a tarefa
+- **Validação automática**: Após o agente terminar, um LLM valida se a tarefa foi concluída corretamente
+- **Loop de correção**: Se a validação falhar, o ticket volta para "Doing" com um prompt de correção (máximo 3 tentativas)
+- **Timeline**: Visualize o tempo gasto em cada estágio e o histórico completo de eventos
+- **Configuração**: Configure harnesses, modelo LLM, endpoint OpenAI-compatible, e muito mais
+
+## Requisitos
+
+- Rust 1.70+
+- SQLite (bundled via rusqlite)
+- Um agente de codificação configurado (qwen ou opencode)
+- Um endpoint LLM OpenAI-compatible (llama.cpp, Ollama, etc.)
+
+## Instalação
+
+```bash
+cargo build --release
+```
+
+O binário estará em `target/release/trellia`.
+
+## Uso
+
+```bash
+./target/release/trellia
+```
+
+O servidor estará disponível em `http://localhost:9728`.
+
+Os dados são armazenados em `~/.config/trellia/`:
+- `config.toml`: Configuração do servidor
+- `trellia.db`: Banco de dados SQLite
+
+## Configuração
+
+A configuração é salva em `~/.config/trellia/config.toml`:
+
+```toml
+port = 9728
+
+[harness]
+default = "qwen"
+timeout_secs = 1800
+
+[harness.defs.qwen]
+command = "qwen"
+args = ["-p", "{prompt}", "--yolo"]
+
+[harness.defs.opencode]
+command = "opencode"
+args = ["run", "{prompt}"]
+
+[llm]
+base_url = "http://localhost:11434/v1"
+api_key = ""
+model = ""
+validate_model = ""
+max_retries = 3
+```
+
+### Harnesses
+
+Configure agentes de codificação em `[harness.defs]`. O placeholder `{prompt}` será substituído pelo prompt da tarefa.
+
+### LLM
+
+Configure o endpoint OpenAI-compatible para validação automática:
+- `base_url`: URL base (ex: `http://localhost:11434/v1` para llama.cpp)
+- `model`: Modelo para validação (deixe vazio para usar o mesmo do agente)
+- `validate_model`: Modelo específico para validação (opcional)
+- `max_retries`: Número máximo de tentativas de correção (padrão: 3)
+
+## Systemd (opcional)
+
+Para manter o servidor sempre ativo, crie um serviço systemd:
+
+```bash
+sudo cp trellia.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable trellia
+sudo systemctl start trellia
+```
+
+## API
+
+### Projetos
+
+- `GET /api/projects` - Listar projetos
+- `POST /api/projects` - Criar projeto
+- `GET /api/projects/{id}` - Obter projeto
+- `PUT /api/projects/{id}` - Atualizar projeto
+- `DELETE /api/projects/{id}` - Deletar projeto
+- `GET /api/projects/{id}/board` - Listar tickets do projeto
+
+### Tickets
+
+- `POST /api/tickets` - Criar ticket
+- `GET /api/tickets/{id}` - Obter ticket
+- `PUT /api/tickets/{id}` - Atualizar ticket
+- `DELETE /api/tickets/{id}` - Deletar ticket
+- `GET /api/tickets/{id}/detail` - Detalhes com timeline e runs
+- `POST /api/tickets/{id}/move` - Mover ticket (dispara agente se mover para "doing")
+- `POST /api/tickets/{id}/play` - Executar ticket (mesmo que mover para "doing")
+
+### Configuração
+
+- `GET /api/config` - Obter configuração
+- `PUT /api/config` - Atualizar configuração
+- `GET /api/models` - Listar modelos disponíveis no endpoint LLM
+
+## Licença
+
+MIT
